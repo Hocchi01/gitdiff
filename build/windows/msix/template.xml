@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<MsixPackagingToolTemplate
+    xmlns="http://schemas.microsoft.com/msix/packaging/msixpackagingtool/template/2022">
+    <Settings
+        AllowTelemetry="false"
+        ApplyACLsToPackageFiles="true"
+        GenerateCommandLineFile="true"
+        AllowPromptForPassword="false">
+    </Settings>
+    <Installer
+        Path="gitdiff"
+        Arguments=""
+        InstallLocation="C:\Program Files\Hocchi01\GitDiff">
+    </Installer>
+    <PackageInformation
+        PackageName="GitDiff"
+        PackageDisplayName="GitDiff"
+        PublisherName="CN=Hocchi01"
+        PublisherDisplayName="Hocchi01"
+        Version="0.1.0.0"
+        PackageDescription="Read-only Git history and diff viewer">
+        <Capabilities>
+            <Capability Name="runFullTrust" />
+
+        </Capabilities>
+        <Applications>
+            <Application
+                Id="io.github.hocchi01.gitdiff"
+                Description="Read-only Git history and diff viewer"
+                DisplayName="GitDiff"
+                ExecutableName="gitdiff"
+                EntryPoint="Windows.FullTrustApplication">
+
+            </Application>
+        </Applications>
+        <Resources>
+            <Resource Language="en-us" />
+        </Resources>
+        <Dependencies>
+            <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.19041.0" />
+        </Dependencies>
+        <Properties>
+            <Framework>false</Framework>
+            <DisplayName>GitDiff</DisplayName>
+            <PublisherDisplayName>Hocchi01</PublisherDisplayName>
+            <Description>Read-only Git history and diff viewer</Description>
+            <Logo>Assets\AppIcon.png</Logo>
+        </Properties>
+    </PackageInformation>
+    <SaveLocation PackagePath="gitdiff.msix" />
+    <PackageIntegrity>
+        <CertificatePath></CertificatePath>
+    </PackageIntegrity>
+</MsixPackagingToolTemplate>

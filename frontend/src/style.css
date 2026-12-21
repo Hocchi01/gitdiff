@@ -1,0 +1,383 @@
+:root {
+	font: 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+	color-scheme: dark;
+	color: #dce4f0;
+	background: #14171d;
+	--line: #2a303b;
+	--muted: #95a1b4;
+	--accent: #69e0c9;
+	--panel: #181c24;
+}
+body {
+	margin: 0;
+}
+#app {
+	height: 100vh;
+	display: flex;
+	flex-direction: column;
+	user-select: none;
+	-webkit-user-select: none;
+}
+:where(header, aside, .welcome, .bar, [role='alert']) button {
+	cursor: pointer;
+	border: 0;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 0;
+}
+button:focus-visible {
+	outline: 1px solid var(--accent);
+	outline-offset: -2px;
+}
+button:disabled {
+	opacity: 0.42;
+	cursor: default;
+}
+.lucide {
+	flex: none;
+	stroke-width: 1.75;
+}
+.spacer {
+	flex: 1;
+}
+header,
+footer,
+.brand,
+.bar,
+.tab,
+nav,
+.safe,
+.versions,
+[role='alert'],
+.branch,
+.modes {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex: none;
+}
+header {
+	height: 51px;
+	background: #101319;
+	padding: 0 17px;
+	border-bottom: 1px solid var(--line);
+}
+.brand {
+	font-size: 17px;
+	font-weight: 650;
+	letter-spacing: -0.6px;
+	margin-right: 18px;
+}
+.safe {
+	font-size: 12px;
+	color: var(--muted);
+	gap: 6px;
+}
+nav {
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow-x: auto;
+	scrollbar-width: thin;
+	height: 100%;
+	gap: 0;
+}
+.tab {
+	height: 100%;
+	color: var(--muted);
+	padding: 0 9px 0 16px;
+	gap: 13px;
+	border-right: 1px solid #232832;
+}
+.tab.active {
+	background: var(--panel);
+	box-shadow: inset 0 -2px var(--accent);
+	color: #edf3fa;
+}
+.tab.active .lucide-folder-git-2,
+.branch,
+.commit code,
+.commit.active svg {
+	color: var(--accent);
+}
+.tab span {
+	max-width: 160px;
+}
+.tab button:first-child {
+	height: 100%;
+}
+.icon {
+	width: 28px;
+	height: 28px;
+	justify-content: center;
+	border-radius: 5px;
+	color: var(--muted);
+	flex: none;
+}
+.tab .icon {
+	width: 21px;
+	height: 21px;
+}
+.icon:enabled:hover,
+.modes button:hover {
+	background: #303845;
+	color: white;
+}
+[role='alert'] {
+	padding: 8px 18px;
+	background: #462931;
+	color: #ffc4cb;
+	justify-content: space-between;
+	overflow-wrap: anywhere;
+}
+main {
+	display: flex;
+	flex: 1;
+	min-height: 0;
+}
+.welcome {
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	padding-bottom: 5vh;
+	background: radial-gradient(ellipse at 50% 42%, #1b242e, #14171d 64%);
+}
+.drawing {
+	width: 360px;
+	margin-bottom: 18px;
+}
+h1 {
+	font-size: 26px;
+	letter-spacing: -0.5px;
+	margin: 0;
+	font-weight: 600;
+}
+p {
+	color: var(--muted);
+	margin: 12px 0 30px;
+	font-size: 14px;
+}
+.primary {
+	font-size: 14px;
+	font-weight: 600;
+	background: var(--accent);
+	color: #092e2c;
+	padding: 12px 17px;
+	border-radius: 8px;
+}
+.primary:hover {
+	background: #90f4de;
+}
+kbd {
+	font-family: inherit;
+	font-size: 12px;
+	opacity: 0.75;
+	padding-left: 10px;
+	border-left: 1px solid #237b71;
+	margin-left: 6px;
+}
+aside {
+	width: clamp(274px, 24vw, 380px);
+	flex: none;
+	border-right: 1px solid var(--line);
+	display: grid;
+	grid-template-rows: 45px minmax(0, 1.25fr) 39px minmax(0, 1fr);
+	background: var(--panel);
+}
+.bar {
+	padding: 0 12px;
+	border-bottom: 1px solid var(--line);
+	font-weight: 550;
+	background: var(--panel);
+}
+.bar svg,
+.notice svg {
+	color: var(--muted);
+}
+.branch {
+	max-width: 46%;
+	font-size: 12px;
+	font-weight: 400;
+	overflow: hidden;
+	white-space: nowrap;
+}
+.branch svg {
+	color: inherit;
+}
+.files {
+	border-top: 1px solid var(--line);
+}
+.files small {
+	background: #2b323e;
+	padding: 1px 6px;
+	border-radius: 5px;
+	color: #c5ccda;
+}
+.scroll {
+	overflow: auto;
+	min-width: 0;
+	scrollbar-width: thin;
+	scrollbar-color: #39414d transparent;
+}
+.scroll button {
+	width: 100%;
+	padding: 0 14px;
+	text-align: left;
+	color: #c9d3e2;
+}
+.scroll button:hover,
+.tab:hover {
+	background: #212833;
+}
+.scroll button.active {
+	background: #203938;
+	box-shadow: inset 3px 0 var(--accent);
+	color: white;
+}
+.scroll .commit {
+	display: grid;
+	grid-template-columns: 16px minmax(0, 1fr);
+	gap: 7px 9px;
+	padding: 11px 14px;
+	border-bottom: 1px solid #242a34;
+}
+.commit svg {
+	color: #728199;
+}
+.commit small {
+	grid-column: 2;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	color: var(--muted);
+	white-space: nowrap;
+	font-size: 11px;
+}
+.commit small span {
+	flex: 1;
+}
+.scroll span,
+.file small,
+.tab span,
+footer span,
+.path,
+.versions span {
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+.scroll .more {
+	justify-content: center;
+	height: 38px;
+	color: var(--muted);
+}
+.file {
+	height: 32px;
+}
+.file span {
+	flex-shrink: 0;
+	max-width: 75%;
+}
+.file small {
+	color: var(--muted);
+	font-size: 11px;
+}
+.file b {
+	font: bold 12px monospace;
+	color: #86b8ff;
+	width: 16px;
+	text-align: center;
+	flex: none;
+}
+.file .A {
+	color: #6ed6a6;
+}
+.file .D {
+	color: #ff909c;
+}
+.file .R {
+	color: #ebb975;
+}
+section {
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	min-width: 0;
+}
+section > .bar {
+	height: 44px;
+	gap: 5px;
+}
+.path {
+	margin-left: 4px;
+	font-weight: 450;
+}
+.modes {
+	padding: 3px;
+	background: #101319;
+	border-radius: 6px;
+	gap: 2px;
+	margin-left: 7px;
+}
+.modes button {
+	padding: 5px 9px;
+	font-size: 12px;
+	font-weight: 450;
+	border-radius: 4px;
+	color: var(--muted);
+	gap: 6px;
+}
+.modes .on {
+	background: #2b3440;
+	color: white;
+}
+.on svg {
+	color: var(--accent);
+}
+.versions {
+	height: 31px;
+	border-bottom: 1px solid var(--line);
+	color: var(--muted);
+	font: 12px monospace;
+	gap: 0;
+}
+.versions span {
+	width: 50%;
+	padding: 0 16px;
+	box-sizing: border-box;
+}
+.versions span + span {
+	border-left: 1px solid var(--line);
+}
+.notice {
+	margin: auto;
+	padding: 24px;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	align-items: center;
+	color: var(--muted);
+	overflow-wrap: anywhere;
+	max-width: 80%;
+}
+.editor {
+	flex: 1;
+	min-height: 0;
+	overflow: hidden;
+	user-select: text;
+	-webkit-user-select: text;
+}
+footer {
+	padding: 0 15px;
+	height: 26px;
+	background: #11151b;
+	border-top: 1px solid var(--line);
+	color: var(--muted);
+	font-size: 11px;
+}
+footer span {
+	max-width: 44vw;
+}
