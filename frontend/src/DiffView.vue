@@ -27,6 +27,9 @@ const props = defineProps<{
 	modified: string
 	split: boolean
 	fold: boolean
+	fontFamily: string
+	fontSize: number
+	wordWrap: boolean
 }>()
 const host = ref<HTMLDivElement>()
 let view: editor.IStandaloneDiffEditor
@@ -82,8 +85,10 @@ onMounted(() => {
 		ignoreTrimWhitespace: false,
 		minimap: { enabled: false },
 		scrollBeyondLastLine: false,
-		fontFamily: 'Menlo, Consolas, monospace',
-		fontSize: 13,
+		fontFamily: props.fontFamily,
+		fontSize: props.fontSize,
+		wordWrap: props.wordWrap ? 'on' : 'off',
+		wrappingStrategy: 'advanced',
 		lineHeight: 22,
 		lineNumbersMinChars: 3,
 		padding: { top: 12 },
@@ -99,6 +104,15 @@ watch(
 		view.updateOptions({
 			renderSideBySide: props.split,
 			hideUnchangedRegions: { enabled: props.fold, contextLineCount: 4 },
+		})
+)
+watch(
+	() => [props.fontFamily, props.fontSize, props.wordWrap],
+	() =>
+		view.updateOptions({
+			fontFamily: props.fontFamily,
+			fontSize: props.fontSize,
+			wordWrap: props.wordWrap ? 'on' : 'off',
 		})
 )
 onBeforeUnmount(() => {

@@ -4,6 +4,7 @@ import (
 	"embed"
 	"log"
 
+	"github.com/Hocchi01/gitdiff/internal/fontcatalog"
 	"github.com/Hocchi01/gitdiff/internal/gitreader"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -20,6 +21,10 @@ func (*Picker) Choose() (string, error) {
 		return "", err
 	}
 	return gitreader.Root(path)
+}
+
+func (*Picker) Fonts() []string {
+	return fontcatalog.Installed()
 }
 
 func main() {

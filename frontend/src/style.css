@@ -308,6 +308,7 @@ section {
 	min-width: 0;
 }
 section > .bar {
+	position: relative;
 	height: 44px;
 	gap: 5px;
 }
@@ -336,6 +337,43 @@ section > .bar {
 }
 .on svg {
 	color: var(--accent);
+}
+.settings-panel {
+	position: absolute;
+	z-index: 10;
+	top: calc(100% + 7px);
+	right: 10px;
+	width: 230px;
+	padding: 12px;
+	background: #202630;
+	border: 1px solid #394352;
+	border-radius: 7px;
+	box-shadow: 0 8px 24px #0008;
+	display: grid;
+	gap: 11px;
+	font-size: 12px;
+	font-weight: 400;
+}
+.settings-panel label {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+}
+.settings-panel select {
+	width: 142px;
+	border: 1px solid #3a4554;
+	border-radius: 4px;
+	padding: 5px 7px;
+	background: #141820;
+	color: inherit;
+	font: inherit;
+}
+.settings-panel .settings-toggle input {
+	accent-color: var(--accent);
+	width: 15px;
+	height: 15px;
+	margin: 0 5px 0 0;
 }
 .versions {
 	height: 31px;

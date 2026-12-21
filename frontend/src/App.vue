@@ -28,6 +28,7 @@ import {
 	Plus,
 	RefreshCw,
 	Rows2,
+	Settings,
 	X,
 } from '@lucide/vue'
 import { Picker } from '../bindings/github.com/Hocchi01/gitdiff'
@@ -59,6 +60,32 @@ const pickerError = ref('')
 const sidebar = ref(true)
 const split = ref(true)
 const fold = ref(true)
+const settingsKey = 'gitdiff.settings.v1'
+const fallbackFontChoices = [
+	{ label: 'Menlo / Consolas', value: 'Menlo, Consolas, monospace' },
+	{ label: '系统等宽字体', value: 'monospace' },
+]
+const fontChoices = ref(fallbackFontChoices)
+function readSettings() {
+	try {
+		const value = JSON.parse(localStorage.getItem(settingsKey) ?? '{}')
+		return {
+			fontFamily:
+				typeof value.fontFamily === 'string' && value.fontFamily.length < 256
+					? value.fontFamily
+					: fallbackFontChoices[0].value,
+			fontSize: [11, 12, 13, 14, 15, 16, 18, 20].includes(value.fontSize)
+				? value.fontSize
+				: 13,
+			wordWrap: value.wordWrap === true,
+		}
+	} catch {
+		return { fontFamily: fallbackFontChoices[0].value, fontSize: 13, wordWrap: false }
+	}
+}
+const settings = ref(readSettings())
+const settingsOpen = ref(false)
+watch(settings, (value) => localStorage.setItem(settingsKey, JSON.stringify(value)), { deep: true })
 const logList = ref<HTMLElement>()
 const fileList = ref<HTMLElement>()
 const tabs = ref<HTMLElement>()
@@ -231,6 +258,22 @@ function keydown(e: KeyboardEvent) {
 	}
 }
 onMounted(() => window.addEventListener('keydown', keydown))
+onMounted(async () => {
+	try {
+		const installed = await Picker.Fonts()
+		const scanned = (installed ?? []).map((name) => ({
+			label: name,
+			value: JSON.stringify(name) + ', monospace',
+		}))
+		const choices = [...scanned, ...fallbackFontChoices]
+		if (!choices.some((font) => font.value === settings.value.fontFamily)) {
+			choices.unshift({ label: settings.value.fontFamily, value: settings.value.fontFamily })
+		}
+		fontChoices.value = choices
+	} catch (e) {
+		pickerError.value = readable(e)
+	}
+})
 onUnmounted(() => window.removeEventListener('keydown', keydown))
 </script>
 
@@ -505,6 +548,37 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
 						<Rows2 :size="14" />行内
 					</button>
 				</div>
+				<button
+					class="icon"
+					:class="{ on: settingsOpen }"
+					title="代码显示设置"
+					:aria-expanded="settingsOpen"
+					@click="settingsOpen = !settingsOpen"
+				>
+					<Settings :size="16" />
+				</button>
+				<div v-if="settingsOpen" class="settings-panel">
+					<label>
+						<span>代码字体</span>
+						<select v-model="settings.fontFamily">
+							<option v-for="font in fontChoices" :key="font.value" :value="font.value">
+								{{ font.label }}
+							</option>
+						</select>
+					</label>
+					<label>
+						<span>字号</span>
+						<select v-model.number="settings.fontSize">
+							<option v-for="size in [11, 12, 13, 14, 15, 16, 18, 20]" :key="size" :value="size">
+								{{ size }} px
+							</option>
+						</select>
+					</label>
+					<label class="settings-toggle">
+						<span>自动换行</span>
+						<input type="checkbox" v-model="settings.wordWrap" />
+					</label>
+				</div>
 			</div>
 			<div
 				v-if="file"
@@ -530,6 +604,9 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
 				:modified="content.Modified"
 				:split="split"
 				:fold="fold"
+				:font-family="settings.fontFamily"
+				:font-size="settings.fontSize"
+				:word-wrap="settings.wordWrap"
 			/>
 		</section>
 	</main>
