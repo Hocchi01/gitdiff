@@ -22,6 +22,7 @@ import {
 	GitBranch,
 	GitCommitHorizontal,
 	History,
+	ChevronRight,
 	ListTree,
 	LockKeyhole,
 	PanelLeft,
@@ -37,10 +38,12 @@ import {
 	type Change,
 	type Commit,
 	type Content,
+	type Entry,
 } from '../bindings/github.com/Hocchi01/gitdiff/internal/gitreader'
 import './style.css'
 
 const DiffView = defineAsyncComponent(() => import('./DiffView.vue'))
+const FileView = defineAsyncComponent(() => import('./FileView.vue'))
 const diff = ref<InstanceType<typeof DiffView>>()
 const storageKey = 'gitdiff.repos.v1'
 const repos = ref<string[]>(JSON.parse(localStorage.getItem(storageKey) ?? '[]'))
@@ -53,11 +56,32 @@ const files = ref<Change[]>([])
 const selected = ref<Commit>()
 const file = ref<Change>()
 const content = ref<Content>()
+const worktreeFiles = ref<Change[]>([])
+const viewMode = ref<'tree' | 'worktree' | 'commit'>('worktree')
+const listMode = ref<'worktree' | 'commit'>('worktree')
+const treeCache = reactive<Record<string, Entry[]>>({})
+const treeBusy = reactive<Record<string, boolean>>({})
+let treeRequestID = 0
 const more = ref(false)
 const busy = reactive({ log: false, files: false, diff: false, picker: false })
 const error = ref('')
 const pickerError = ref('')
 const sidebar = ref(true)
+type PanelState = { tree: boolean; history: boolean; files: boolean; expanded: string[] }
+const panelStorageKey = 'gitdiff.sidebar.v1'
+const panelStates = reactive<Record<string, PanelState>>((() => {
+	try { return JSON.parse(localStorage.getItem(panelStorageKey) ?? '{}') } catch { return {} }
+})())
+function panelState(path = dir.value): PanelState {
+	if (!panelStates[path]) panelStates[path] = { tree: true, history: true, files: true, expanded: [] }
+	return panelStates[path]
+}
+function savePanelState() { localStorage.setItem(panelStorageKey, JSON.stringify(panelStates)) }
+function togglePanel(name: 'tree' | 'history' | 'files') {
+	const state = panelState()
+	state[name] = !state[name]
+	savePanelState()
+}
 const split = ref(true)
 const fold = ref(true)
 const settingsKey = 'gitdiff.settings.v1'
@@ -92,6 +116,74 @@ const tabs = ref<HTMLElement>()
 const shortcut = navigator.platform.includes('Mac') ? '⌘ O' : 'Ctrl O'
 const basename = (path: string) => path.split(/[\\/]/).pop() || path
 const folder = (path: string) => path.slice(0, -basename(path).length)
+const visibleTree = computed(() => {
+	const result: Array<{ entry: Entry; depth: number }> = []
+	const expanded = panelState().expanded
+	function visit(parent: string, depth: number) {
+		for (const entry of treeCache[parent] ?? []) {
+			result.push({ entry, depth })
+			if (entry.IsDir && expanded.includes(entry.Path)) visit(entry.Path, depth + 1)
+		}
+	}
+	visit('', 0)
+	return result
+})
+const treeStatus = computed(() => {
+	const priority: Record<string, number> = { M: 3, T: 3, D: 2, A: 1, '?': 1, R: 1, C: 1 }
+	const labels: Record<string, string> = { M: '已修改', T: '类型已修改', D: '已删除', A: '新增', '?': '未跟踪', R: '已重命名', C: '已复制' }
+	const result: Record<string, { status: string; label: string; priority: number }> = {}
+	function mark(path: string, status: string) {
+		const value = { status, label: labels[status] ?? '有未提交变更', priority: priority[status] ?? 0 }
+		const previous = result[path]
+		if (!previous || value.priority > previous.priority) result[path] = value
+	}
+	for (const change of worktreeFiles.value) {
+		mark(change.Path, change.Status)
+		if (change.OldPath) mark(change.OldPath, 'D')
+		const path = change.Path.includes('/') ? change.Path.slice(0, change.Path.lastIndexOf('/')) : ''
+		let parent = path
+		while (parent) {
+			mark(parent, change.Status)
+			parent = parent.includes('/') ? parent.slice(0, parent.lastIndexOf('/')) : ''
+		}
+		if (change.OldPath) {
+			let oldParent = change.OldPath.includes('/') ? change.OldPath.slice(0, change.OldPath.lastIndexOf('/')) : ''
+			while (oldParent) {
+				mark(oldParent, 'D')
+				oldParent = oldParent.includes('/') ? oldParent.slice(0, oldParent.lastIndexOf('/')) : ''
+			}
+		}
+	}
+	return result
+})
+async function loadTree(path: string) {
+	if (treeBusy[path] || treeCache[path]) return
+	const requestID = treeRequestID
+	const repo = dir.value
+	treeBusy[path] = true
+	try {
+		const entries = await Reader.Tree(repo, path)
+		if (requestID === treeRequestID) treeCache[path] = entries ?? []
+	} catch (e) { if (requestID === treeRequestID) error.value = readable(e) }
+	finally { if (requestID === treeRequestID) treeBusy[path] = false }
+}
+function refreshTree() {
+	treeRequestID++
+	for (const path of Object.keys(treeCache)) delete treeCache[path]
+	for (const path of Object.keys(treeBusy)) delete treeBusy[path]
+	void loadTree('')
+	for (const path of [...panelState().expanded].sort((a, b) => a.split('/').length - b.split('/').length)) void loadTree(path)
+}
+async function toggleTree(entry: Entry) {
+	const expanded = panelState().expanded
+	const index = expanded.indexOf(entry.Path)
+	if (index >= 0) expanded.splice(index, 1)
+	else {
+		expanded.push(entry.Path)
+		await loadTree(entry.Path)
+	}
+	savePanelState()
+}
 const readable = (e: unknown) => (e instanceof Error ? e.message : String(e))
 const date = (iso: string) =>
 	new Date(iso).toLocaleString('zh-CN', {
@@ -112,9 +204,9 @@ const statusLabel: Record<string, string> = {
 const notice = computed(() => {
 	if (error.value) return error.value
 	if ((busy.log && !commits.value.length) || busy.files || busy.diff) return '正在读取…'
-	if (!selected.value) return '这个仓库还没有提交'
-	if (!file.value) return '此次提交没有文件变更'
-	return content.value?.Notice
+	if (!file.value) return selected.value ? '此次提交没有文件变更' : '选择目录文件或变更记录查看内容'
+	if (content.value?.Notice) return content.value.Notice
+	return undefined
 })
 
 // Each navigation invalidates requests for the previous repository or selection.
@@ -124,6 +216,9 @@ let logID = 0,
 async function history(append = false) {
 	if (append && busy.log) return
 	const id = ++logID
+	const previousMode = viewMode.value
+	const previousHash = selected.value?.Hash
+	const previousPath = file.value?.Path
 	if (!append) {
 		++filesID
 		++diffID
@@ -137,8 +232,12 @@ async function history(append = false) {
 	busy.log = !!dir.value
 	if (!dir.value) return
 	try {
-		const page = await Reader.History(dir.value, commits.value.length)
+		const [page, pending] = await Promise.all([
+			Reader.History(dir.value, commits.value.length),
+			append ? Promise.resolve(worktreeFiles.value) : Reader.WorktreeChanges(dir.value),
+		])
 		if (id !== logID) return
+		if (!append) worktreeFiles.value = pending ?? []
 		branch.value = page.Branch
 		const cached = historyCache.get(dir.value)
 		if (!append && cached && cached.commits[0]?.Hash === page.Commits?.[0]?.Hash) {
@@ -149,14 +248,21 @@ async function history(append = false) {
 			more.value = page.More
 		}
 		historyCache.set(dir.value, { commits: commits.value, more: more.value })
-		if (!append && commits.value.length) {
+		if (!append) {
 			const last = saved.get(dir.value)
-			void selectCommit(
-				commits.value.find((c) => c.Hash === last?.hash) ?? commits.value[0],
-				last?.path
-			)
+			if (previousMode === 'tree' && previousPath) {
+				void selectTreeFile({ Path: previousPath, Name: basename(previousPath), IsDir: false, IsLink: false })
+			} else if (worktreeFiles.value.length && (previousMode === 'worktree' || !previousHash)) {
+				void selectWorktree(worktreeFiles.value[0])
+			} else if (commits.value.length) {
+				void selectCommit(commits.value.find((c) => c.Hash === (previousHash ?? last?.hash)) ?? commits.value[0], last?.path)
+			} else if (worktreeFiles.value.length) void selectWorktree(worktreeFiles.value[0])
 			await nextTick()
 			logList.value?.querySelector('.active')?.scrollIntoView({ block: 'nearest' })
+		}
+		if (!append) {
+			void loadTree('')
+			for (const path of [...panelState().expanded].sort((a, b) => a.split('/').length - b.split('/').length)) void loadTree(path)
 		}
 	} catch (e) {
 		if (id === logID) error.value = readable(e)
@@ -165,12 +271,58 @@ async function history(append = false) {
 	}
 }
 
+async function selectWorktree(change = worktreeFiles.value[0]) {
+	listMode.value = 'worktree'
+	if (!change) {
+		viewMode.value = 'worktree'
+		selected.value = file.value = content.value = undefined
+		++diffID
+		busy.diff = false
+		return
+	}
+	viewMode.value = 'worktree'
+	file.value = change
+	selected.value = undefined
+	const id = ++diffID
+	busy.diff = true
+	content.value = undefined
+	error.value = ''
+	try {
+		const result = await Reader.CompareWorktree(dir.value, change)
+		if (id === diffID) content.value = result
+	} catch (e) { if (id === diffID) error.value = readable(e) }
+	finally { if (id === diffID) busy.diff = false }
+}
+
+function showCommitChanges() {
+	listMode.value = 'commit'
+	const commit = selected.value ?? commits.value[0]
+	if (commit) void selectCommit(commit)
+	else { viewMode.value = 'commit'; file.value = content.value = undefined }
+}
+
+async function selectTreeFile(entry: Entry) {
+	viewMode.value = 'tree'
+	file.value = { Path: entry.Path, OldPath: '', Status: '', Before: '', After: '', OldMode: '', Mode: '' }
+	const id = ++diffID
+	busy.diff = true
+	content.value = undefined
+	error.value = ''
+	try {
+		const result = await Reader.ReadFile(dir.value, entry.Path)
+		if (id === diffID) content.value = result
+	} catch (e) { if (id === diffID) error.value = readable(e) }
+	finally { if (id === diffID) busy.diff = false }
+}
+
 async function selectCommit(commit: Commit, path?: string) {
 	const id = ++filesID
 	++diffID
 	busy.diff = false
 	busy.files = true
 	selected.value = commit
+	viewMode.value = 'commit'
+	listMode.value = 'commit'
 	file.value = content.value = undefined
 	files.value = []
 	error.value = ''
@@ -191,6 +343,7 @@ async function selectCommit(commit: Commit, path?: string) {
 }
 
 async function selectFile(change: Change) {
+	if (listMode.value === 'worktree') return selectWorktree(change)
 	const id = ++diffID
 	busy.diff = true
 	file.value = change
@@ -243,7 +396,13 @@ watch(
 	dir,
 	async () => {
 		pickerError.value = ''
+		panelState()
+		viewMode.value = listMode.value = 'worktree'
+		treeRequestID++
+		for (const path of Object.keys(treeCache)) delete treeCache[path]
+		for (const path of Object.keys(treeBusy)) delete treeBusy[path]
 		saveTabs()
+		savePanelState()
 		void history()
 		await nextTick()
 		tabs.value?.querySelector('.active')?.scrollIntoView({ inline: 'nearest' })
@@ -422,75 +581,75 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
 	</main>
 	<main v-else>
 		<aside v-if="sidebar">
-			<div class="bar">
-				<History :size="16" />提交历史
-				<div class="spacer"></div>
-				<span
-					class="branch"
-					:title="branch"
-					><GitBranch :size="14" />{{ branch }}</span
-				>
-				<button
-					class="icon"
-					title="刷新仓库"
-					@click="history()"
-				>
-					<RefreshCw :size="15" />
-				</button>
-			</div>
-			<div
-				class="scroll"
-				ref="logList"
-			>
-				<button
-					v-for="c in commits"
-					:key="c.Hash"
-					class="commit"
-					:class="{ active: selected?.Hash === c.Hash }"
-					:title="c.Subject + '\n' + c.Hash + '\n' + c.Author + ' · ' + c.Date"
-					@click="selectCommit(c)"
-				>
-					<GitCommitHorizontal :size="16" />
-					<span>{{ c.Subject || '（无提交信息）' }}</span>
-					<small
-						><code>{{ c.Hash.slice(0, 7) }}</code
-						><span>{{ c.Author }}</span
-						>{{ date(c.Date) }}</small
-					>
-				</button>
-				<button
-					class="more"
-					v-if="more"
-					:disabled="busy.log"
-					@click="history(true)"
-				>
-					<ChevronDown :size="14" />{{ busy.log ? '正在加载' : '更早的提交' }}
-				</button>
-			</div>
-			<div class="bar files">
-				<ListTree :size="16" />变更文件 <small>{{ files.length }}</small>
-			</div>
-			<div
-				class="scroll"
-				ref="fileList"
-			>
-				<button
-					class="file"
-					v-for="f in files"
-					:key="f.Path"
-					:class="{ active: file?.Path === f.Path }"
-					:title="(f.OldPath ? f.OldPath + ' → ' : '') + f.Path"
-					@click="selectFile(f)"
-				>
-					<b
-						:class="f.Status"
-						:title="statusLabel[f.Status]"
-						>{{ f.Status }}</b
-					>
-					<span>{{ basename(f.Path) }}</span
-					><small>{{ folder(f.Path) }}</small>
-				</button>
-			</div>
+			<section class="sidebar-panel" :class="{ collapsed: !panelState().tree }">
+				<div class="panel-title">
+					<button class="panel-toggle" :aria-expanded="panelState().tree" @click="togglePanel('tree')">
+						<ChevronRight :size="14" :class="{ rotated: panelState().tree }" /><FolderGit2 :size="15" />项目目录
+					</button>
+					<span class="spacer"></span><button class="icon" title="刷新项目目录" @click="refreshTree"><RefreshCw :size="14" /></button>
+				</div>
+				<div v-if="panelState().tree" class="scroll tree-list">
+					<div v-if="treeBusy[''] && !treeCache['']" class="empty-list">正在读取目录…</div>
+					<button v-for="row in visibleTree" :key="row.entry.Path" class="tree-row"
+						:class="[
+							{ active: viewMode === 'tree' && file?.Path === row.entry.Path },
+							treeStatus[row.entry.Path] ? 'tree-status-' + treeStatus[row.entry.Path].status : '',
+						]"
+						:style="{ paddingLeft: (9 + row.depth * 14) + 'px' }"
+						:title="row.entry.Path + (treeStatus[row.entry.Path] ? ' · ' + treeStatus[row.entry.Path].label : '')" @click="row.entry.IsDir ? toggleTree(row.entry) : selectTreeFile(row.entry)">
+						<ChevronRight v-if="row.entry.IsDir" :size="13" :class="{ rotated: panelState().expanded.includes(row.entry.Path) }" />
+						<span v-else class="tree-indent"></span>
+						<FolderOpen v-if="row.entry.IsDir" :size="15" />
+						<FileCode2 v-else :size="14" />
+						<span>{{ row.entry.Name }}</span>
+					</button>
+				</div>
+			</section>
+			<section class="sidebar-panel history-panel" :class="{ collapsed: !panelState().history }">
+				<div class="panel-title">
+					<button class="panel-toggle" :aria-expanded="panelState().history" @click="togglePanel('history')">
+						<ChevronRight :size="14" :class="{ rotated: panelState().history }" /><History :size="15" />提交历史
+					</button>
+					<span class="spacer"></span>
+					<span class="branch" :title="branch"><GitBranch :size="13" />{{ branch }}</span>
+					<button class="icon" title="刷新仓库" @click="history()"><RefreshCw :size="14" /></button>
+				</div>
+				<div v-if="panelState().history" class="scroll" ref="logList">
+					<button v-for="c in commits" :key="c.Hash" class="commit" :class="{ active: selected?.Hash === c.Hash }"
+						:title="c.Subject + '\n' + c.Hash + '\n' + c.Author + ' · ' + c.Date" @click="selectCommit(c)">
+						<GitCommitHorizontal :size="16" /><span>{{ c.Subject || '（无提交信息）' }}</span>
+						<small><code>{{ c.Hash.slice(0, 7) }}</code><span>{{ c.Author }}</span>{{ date(c.Date) }}</small>
+					</button>
+					<button class="more" v-if="more" :disabled="busy.log" @click="history(true)"><ChevronDown :size="14" />{{ busy.log ? '正在加载' : '更早的提交' }}</button>
+				</div>
+			</section>
+			<section class="sidebar-panel changes-panel" :class="{ collapsed: !panelState().files }">
+				<div class="panel-title">
+					<button class="panel-toggle" :aria-expanded="panelState().files" @click="togglePanel('files')">
+						<ChevronRight :size="14" :class="{ rotated: panelState().files }" /><ListTree :size="15" />变更文件
+					</button>
+					<span class="spacer"></span>
+					<button class="source-tab" :class="{ on: listMode === 'worktree' }" @click="selectWorktree()">未提交 {{ worktreeFiles.length }}</button>
+					<button class="source-tab" :class="{ on: listMode === 'commit' }" @click="showCommitChanges()">提交</button>
+				</div>
+				<div v-if="panelState().files" class="scroll" ref="fileList">
+					<template v-if="listMode === 'worktree'">
+						<button class="file" v-for="f in worktreeFiles" :key="f.Path" :class="{ active: viewMode === 'worktree' && file?.Path === f.Path }"
+							:title="(f.OldPath ? f.OldPath + ' → ' : '') + f.Path" @click="selectWorktree(f)">
+							<b :class="f.Status" :title="statusLabel[f.Status] || (f.Status === '?' ? '未跟踪' : f.Status)">{{ f.Status }}</b>
+							<span>{{ basename(f.Path) }}</span><small>{{ folder(f.Path) }}</small>
+						</button>
+					</template>
+					<template v-else>
+						<button class="file" v-for="f in files" :key="f.Path" :class="{ active: viewMode === 'commit' && file?.Path === f.Path }"
+							:title="(f.OldPath ? f.OldPath + ' → ' : '') + f.Path" @click="selectFile(f)">
+							<b :class="f.Status" :title="statusLabel[f.Status]">{{ f.Status }}</b>
+							<span>{{ basename(f.Path) }}</span><small>{{ folder(f.Path) }}</small>
+						</button>
+					</template>
+					<div v-if="!busy.files && !busy.log && !(listMode === 'worktree' ? worktreeFiles.length : files.length)" class="empty-list">没有文件变更</div>
+				</div>
+			</section>
 		</aside>
 		<section>
 			<div class="bar">
@@ -511,6 +670,7 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
 				>
 				<div class="spacer"></div>
 				<button
+					v-if="viewMode !== 'tree'"
 					class="icon"
 					:disabled="!diff"
 					title="上一处变更"
@@ -519,6 +679,7 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
 					<ArrowUp :size="16" />
 				</button>
 				<button
+					v-if="viewMode !== 'tree'"
 					class="icon"
 					:disabled="!diff"
 					title="下一处变更"
@@ -527,6 +688,7 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
 					<ArrowDown :size="16" />
 				</button>
 				<button
+					v-if="viewMode !== 'tree'"
 					class="icon"
 					:class="{ on: fold }"
 					title="折叠未修改区域"
@@ -534,7 +696,7 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
 				>
 					<FoldVertical :size="16" />
 				</button>
-				<div class="modes">
+				<div v-if="viewMode !== 'tree'" class="modes">
 					<button
 						:class="{ on: split }"
 						@click="split = true"
@@ -581,7 +743,7 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
 				</div>
 			</div>
 			<div
-				v-if="file"
+				v-if="file && viewMode !== 'tree'"
 				class="versions"
 			>
 				<span>{{ file.OldPath || '修改前' }} · {{ file.OldMode }}</span>
@@ -596,6 +758,14 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
 			>
 				<BookOpen :size="26" />{{ notice }}
 			</div>
+			<FileView
+				v-else-if="content && file && viewMode === 'tree'"
+				:path="file.Path"
+				:value="content.Modified"
+				:font-family="settings.fontFamily"
+				:font-size="settings.fontSize"
+				:word-wrap="settings.wordWrap"
+			/>
 			<DiffView
 				v-else-if="content && file"
 				ref="diff"
@@ -613,7 +783,7 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
 	<footer>
 		<FolderGit2 :size="14" /><span>{{ dir || '本地仓库' }}</span>
 		<div class="spacer"></div>
-		<template v-if="selected"
+		<template v-if="selected && viewMode === 'commit'"
 			><GitCommitHorizontal :size="15" /><code>{{ selected.Hash.slice(0, 7) }}</code
 			><span>{{ selected.Subject }}</span></template
 		>

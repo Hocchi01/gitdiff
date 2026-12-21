@@ -183,9 +183,152 @@ aside {
 	width: clamp(274px, 24vw, 380px);
 	flex: none;
 	border-right: 1px solid var(--line);
-	display: grid;
-	grid-template-rows: 45px minmax(0, 1.25fr) 39px minmax(0, 1fr);
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
 	background: var(--panel);
+}
+.sidebar-panel {
+	display: flex;
+	flex-direction: column;
+	flex: 1 1 0;
+	min-height: 0;
+	border-bottom: 1px solid var(--line);
+}
+.sidebar-panel.collapsed {
+	flex: none;
+}
+.panel-title {
+	min-height: 37px;
+	padding: 0 8px 0 10px;
+	border-bottom: 1px solid var(--line);
+	font-size: 12px;
+	font-weight: 550;
+	background: var(--panel);
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex: none;
+}
+.panel-toggle {
+	min-width: 0;
+	height: 100%;
+	background: transparent;
+	border: 0;
+	color: inherit;
+	font: inherit;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	cursor: pointer;
+}
+.panel-toggle:hover {
+	color: white;
+}
+.panel-title .lucide,
+.tree-row > .lucide {
+	color: var(--muted);
+	flex: none;
+}
+.panel-toggle > .lucide:first-child,
+.tree-row > .lucide:first-child {
+	transition: transform 120ms ease;
+}
+.panel-toggle > .lucide:first-child.rotated,
+.tree-row > .lucide:first-child.rotated {
+	transform: rotate(90deg);
+}
+.panel-title .icon {
+	width: 24px;
+	height: 24px;
+}
+.sidebar-panel > .scroll {
+	flex: 1;
+	min-height: 0;
+}
+.source-tab {
+	padding: 4px 6px;
+	border-radius: 4px;
+	background: transparent;
+	color: var(--muted);
+	font: inherit;
+	font-size: 11px;
+	cursor: pointer;
+	white-space: nowrap;
+}
+.source-tab:hover {
+	background: #303845;
+	color: white;
+}
+.source-tab.on {
+	background: #203938;
+	color: var(--accent);
+}
+.tree-row {
+	width: 100%;
+	min-height: 28px;
+	padding: 2px 8px 2px 9px;
+	text-align: left;
+	background: transparent;
+	border: 0;
+	color: #c9d3e2;
+	font: inherit;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	cursor: pointer;
+}
+.tree-row:hover {
+	background: #212833;
+}
+.tree-row.active {
+	background: #203938;
+	box-shadow: inset 3px 0 var(--accent);
+	color: white;
+}
+.tree-row.tree-status-M,
+.tree-row.tree-status-T {
+	color: #e5c07b;
+}
+.tree-row.tree-status-A,
+.tree-row.tree-status-R,
+.tree-row.tree-status-C,
+.tree-row.tree-status-\? {
+	color: #7ed7a1;
+}
+.tree-row.tree-status-D {
+	color: #ed8993;
+}
+.tree-row.tree-status-M > .lucide,
+.tree-row.tree-status-T > .lucide {
+	color: #e5c07b;
+}
+.tree-row.tree-status-A > .lucide,
+.tree-row.tree-status-R > .lucide,
+.tree-row.tree-status-C > .lucide,
+.tree-row.tree-status-\? > .lucide {
+	color: #7ed7a1;
+}
+.tree-row.tree-status-D > .lucide {
+	color: #ed8993;
+}
+.tree-row.active[class*='tree-status-'] {
+	background: #203938;
+}
+.tree-row > span:not(.tree-indent) {
+	min-width: 0;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	overflow: hidden;
+}
+.tree-indent {
+	width: 13px;
+	flex: none;
+}
+.empty-list {
+	padding: 12px;
+	color: var(--muted);
+	font-size: 12px;
 }
 .bar {
 	padding: 0 12px;
@@ -300,6 +443,9 @@ footer span,
 }
 .file .R {
 	color: #ebb975;
+}
+.file b[title='未跟踪'] {
+	color: #c4a7ff;
 }
 section {
 	display: flex;

@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -47,6 +48,13 @@ type Content struct {
 	Notice   string
 }
 
+type Entry struct {
+	Path   string
+	Name   string
+	IsDir  bool
+	IsLink bool
+}
+
 const pageSize = 60
 const maxBlob = 2 << 20
 
@@ -82,6 +90,188 @@ func Root(dir string) (string, error) {
 		return "", err
 	}
 	return filepath.FromSlash(strings.TrimSuffix(string(out), "\n")), nil
+}
+
+// Tree returns one directory level. Paths are relative to the repository root.
+func (*Reader) Tree(dir, rel string) ([]Entry, error) {
+	root, err := Root(dir)
+	if err != nil {
+		return nil, err
+	}
+	clean := filepath.Clean(filepath.FromSlash(rel))
+	if clean == "." {
+		clean = ""
+	}
+	if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return nil, errors.New("无效的目录路径")
+	}
+	dirPath := filepath.Join(root, clean)
+	realPath, err := filepath.EvalSymlinks(dirPath)
+	if err != nil {
+		return nil, err
+	}
+	relReal, err := filepath.Rel(root, realPath)
+	if err != nil || relReal == ".." || strings.HasPrefix(relReal, ".."+string(filepath.Separator)) {
+		return nil, errors.New("目录位于仓库目录之外")
+	}
+	info, err := os.Stat(realPath)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, errors.New("目标不是目录")
+	}
+	items, err := os.ReadDir(realPath)
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]Entry, 0, len(items))
+	for _, item := range items {
+		if item.Name() == ".git" {
+			continue
+		}
+		itemInfo, err := item.Info()
+		if err != nil {
+			continue
+		}
+		path := filepath.ToSlash(filepath.Join(clean, item.Name()))
+		entries = append(entries, Entry{Path: path, Name: item.Name(), IsDir: item.IsDir(), IsLink: itemInfo.Mode()&os.ModeSymlink != 0})
+	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		if entries[i].IsDir != entries[j].IsDir {
+			return entries[i].IsDir
+		}
+		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+	})
+	return entries, nil
+}
+
+// ReadFile returns the current on-disk contents of a repository file.
+func (*Reader) ReadFile(dir, rel string) (Content, error) {
+	root, err := Root(dir)
+	if err != nil {
+		return Content{}, err
+	}
+	clean := filepath.Clean(filepath.FromSlash(rel))
+	if clean == "." || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return Content{}, errors.New("无效的文件路径")
+	}
+	path := filepath.Join(root, clean)
+	info, err := os.Lstat(path)
+	if err != nil {
+		return Content{}, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Readlink(path)
+		if err != nil {
+			return Content{}, err
+		}
+		if !utf8.ValidString(target) {
+			return Content{Notice: "符号链接目标不是 UTF-8 文本，已跳过预览"}, nil
+		}
+		return Content{Modified: target}, nil
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return Content{}, err
+	}
+	relReal, err := filepath.Rel(root, real)
+	if err != nil || relReal == ".." || strings.HasPrefix(relReal, ".."+string(filepath.Separator)) {
+		return Content{}, errors.New("文件位于仓库目录之外")
+	}
+	info, err = os.Stat(real)
+	if err != nil {
+		return Content{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return Content{Notice: "此文件类型不支持预览"}, nil
+	}
+	if info.Size() > maxBlob {
+		return Content{}, fmt.Errorf("文件超过 %d MiB，已跳过预览", maxBlob>>20)
+	}
+	data, err := os.ReadFile(real)
+	if err != nil {
+		return Content{}, err
+	}
+	if len(data) > maxBlob {
+		return Content{}, fmt.Errorf("文件超过 %d MiB，已跳过预览", maxBlob>>20)
+	}
+	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+		return Content{Notice: "二进制或非 UTF-8 文件，已跳过预览"}, nil
+	}
+	return Content{Modified: string(data)}, nil
+}
+
+// WorktreeChanges compares HEAD with the final on-disk state, including staged
+// and unstaged changes, then adds untracked non-ignored files.
+func (*Reader) WorktreeChanges(dir string) ([]Change, error) {
+	root, err := Root(dir)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := git(root, "rev-parse", "--verify", "HEAD"); err != nil {
+		if _, branchErr := git(root, "symbolic-ref", "--short", "HEAD"); branchErr != nil {
+			return nil, err
+		}
+		return unbornChanges(root)
+	}
+	data, err := git(root, "diff", "--no-ext-diff", "--raw", "--no-abbrev", "-z", "-M", "HEAD", "--")
+	if err != nil {
+		return nil, err
+	}
+	changes, err := parseChanges(data)
+	if err != nil {
+		return nil, err
+	}
+	for i := range changes {
+		c := &changes[i]
+		if c.Status != "D" {
+			c.After = "worktree"
+		}
+	}
+	untracked, err := untrackedChanges(root)
+	if err != nil {
+		return nil, err
+	}
+	return append(changes, untracked...), nil
+}
+
+func untrackedChanges(dir string) ([]Change, error) {
+	data, err := git(dir, "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return nil, err
+	}
+	changes := []Change{}
+	for _, path := range bytes.Split(bytes.TrimSuffix(data, []byte{0}), []byte{0}) {
+		if len(path) == 0 {
+			continue
+		}
+		changes = append(changes, Change{Path: string(path), Status: "?", After: "worktree"})
+	}
+	return changes, nil
+}
+
+func unbornChanges(dir string) ([]Change, error) {
+	data, err := git(dir, "ls-files", "-z")
+	if err != nil {
+		return nil, err
+	}
+	changes := []Change{}
+	for _, path := range bytes.Split(bytes.TrimSuffix(data, []byte{0}), []byte{0}) {
+		if len(path) == 0 {
+			continue
+		}
+		change := Change{Path: string(path), Status: "A", After: "worktree"}
+		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(change.Path))); errors.Is(err, os.ErrNotExist) {
+			change.Status = "D"
+		}
+		changes = append(changes, change)
+	}
+	untracked, err := untrackedChanges(dir)
+	if err != nil {
+		return nil, err
+	}
+	return append(changes, untracked...), nil
 }
 
 func (*Reader) History(dir string, skip int) (Page, error) {
@@ -197,6 +387,36 @@ func (*Reader) Compare(dir string, file Change) (Content, error) {
 	after, err := blob(dir, file.After)
 	if err != nil {
 		return Content{}, err
+	}
+	result := Content{Original: before, Modified: after}
+	if before == after {
+		result.Notice = "文件内容没有差异"
+	}
+	return result, nil
+}
+
+func (*Reader) CompareWorktree(dir string, file Change) (Content, error) {
+	if file.Mode == "160000" || file.OldMode == "160000" {
+		return Content{Notice: "子模块提交发生变更"}, nil
+	}
+	before := ""
+	if file.Before != "" {
+		var err error
+		before, err = blob(dir, file.Before)
+		if err != nil {
+			return Content{}, err
+		}
+	}
+	after := ""
+	if file.Status != "D" {
+		current, err := (&Reader{}).ReadFile(dir, file.Path)
+		if err != nil {
+			return Content{}, err
+		}
+		if current.Notice != "" {
+			return current, nil
+		}
+		after = current.Modified
 	}
 	result := Content{Original: before, Modified: after}
 	if before == after {

@@ -100,3 +100,97 @@ func TestMerge(t *testing.T) {
 		}
 	}
 }
+
+func TestWorktreeAndTree(t *testing.T) {
+	dir, run := repo(t)
+	r := Reader{}
+	write(t, dir, "tracked.txt", "base\n")
+	write(t, dir, "gone.txt", "remove me\n")
+	write(t, dir, ".gitignore", "ignored.txt\n")
+	write(t, dir, "ignored.txt", "ignored\n")
+	run("add", "tracked.txt", "gone.txt", ".gitignore")
+	run("commit", "-m", "base")
+	write(t, dir, "tracked.txt", "staged\n")
+	run("add", "tracked.txt")
+	write(t, dir, "tracked.txt", "final\n")
+	write(t, dir, "new file.txt", "untracked\n")
+	write(t, dir, ".hidden", "hidden\n")
+	write(t, dir, "ignored.txt", "ignored\n")
+	if err := os.Remove(filepath.Join(dir, "gone.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	changes, err := r.WorktreeChanges(dir)
+	if err != nil || len(changes) != 4 {
+		t.Fatal(changes, err)
+	}
+	byPath := map[string]Change{}
+	for _, change := range changes {
+		byPath[change.Path] = change
+	}
+	tracked, ok := byPath["tracked.txt"]
+	if !ok || tracked.Status != "M" {
+		t.Fatal(changes)
+	}
+	diff, err := r.CompareWorktree(dir, tracked)
+	if err != nil || diff.Original != "base\n" || diff.Modified != "final\n" {
+		t.Fatal(diff, err)
+	}
+	if byPath["new file.txt"].Status != "?" {
+		t.Fatal(changes)
+	}
+	if deleted, ok := byPath["gone.txt"]; !ok || deleted.Status != "D" {
+		t.Fatal(changes)
+	} else if diff, err := r.CompareWorktree(dir, deleted); err != nil || diff.Original != "remove me\n" || diff.Modified != "" {
+		t.Fatal(diff, err)
+	}
+	if _, ok := byPath["ignored.txt"]; ok {
+		t.Fatal("included ignored file", changes)
+	}
+
+	entries, err := r.Tree(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]bool{}
+	for _, entry := range entries {
+		found[entry.Name] = true
+	}
+	if !found[".hidden"] || !found["ignored.txt"] || found[".git"] {
+		t.Fatal(entries)
+	}
+
+	content, err := r.ReadFile(dir, "new file.txt")
+	if err != nil || content.Modified != "untracked\n" {
+		t.Fatal(content, err)
+	}
+	if _, err := r.Tree(dir, "../"); err == nil {
+		t.Fatal("accepted directory outside repository")
+	}
+	if _, err := r.ReadFile(dir, "../outside.txt"); err == nil {
+		t.Fatal("accepted file outside repository")
+	}
+}
+
+func TestUnbornWorktree(t *testing.T) {
+	dir, run := repo(t)
+	r := Reader{}
+	write(t, dir, "staged.txt", "staged\n")
+	run("add", "staged.txt")
+	write(t, dir, "loose.txt", "loose\n")
+	changes, err := r.WorktreeChanges(dir)
+	if err != nil || len(changes) != 2 {
+		t.Fatal(changes, err)
+	}
+	byPath := map[string]Change{}
+	for _, change := range changes {
+		byPath[change.Path] = change
+	}
+	if byPath["staged.txt"].Status != "A" || byPath["loose.txt"].Status != "?" {
+		t.Fatal(changes)
+	}
+	diff, err := r.CompareWorktree(dir, byPath["staged.txt"])
+	if err != nil || diff.Original != "" || diff.Modified != "staged\n" {
+		t.Fatal(diff, err)
+	}
+}
