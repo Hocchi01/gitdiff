@@ -4,6 +4,7 @@ import (
 	"embed"
 	"log"
 
+	"github.com/Hocchi01/gitdiff/internal/appupdate"
 	"github.com/Hocchi01/gitdiff/internal/fontcatalog"
 	"github.com/Hocchi01/gitdiff/internal/gitreader"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -28,16 +29,21 @@ func (*Picker) Fonts() []string {
 }
 
 func main() {
+	updateService := &appupdate.Service{}
 	app := application.New(application.Options{
 		Name:        "GitDiff",
 		Description: "Git history and diff reader",
 		Services: []application.Service{
 			application.NewService(&Picker{}),
 			application.NewService(&gitreader.Reader{}),
+			application.NewService(updateService),
 		},
 		Assets: application.AssetOptions{Handler: application.AssetFileServerFS(assets)},
 		Mac:    application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
 	})
+	if err := updateService.Configure(app); err != nil {
+		log.Fatal(err)
+	}
 	app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title: "GitDiff", Width: 1380, Height: 870, MinWidth: 920, MinHeight: 580,
 		BackgroundColour: application.NewRGB(20, 23, 29), URL: "/",

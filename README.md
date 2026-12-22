@@ -9,6 +9,7 @@ GitDiff 是一款面向 macOS 和 Windows 的 Git 项目阅读与推送工具，
 - 在项目目录中选择有未提交变更的文件，可直接用「双栏」或「行内」对比 HEAD 与工作区。未修改的文件直接显示全文。
 - 「全文」始终读取当前路径在磁盘上的最新内容，包括从历史提交切换时。切回「双栏」或「行内」即可继续查看原来的差异。
 - 支持语法高亮、折叠未修改区域、跳转到上一处或下一处变更。
+- 在窗口右上角的「全局设置」调整代码字体、字号和自动换行，设置对所有仓库生效。HTTP/HTTPS 推送默认跟随系统代理，已有 Git 代理配置优先。也可指定 HTTP、HTTPS、SOCKS5 或 SOCKS5H 地址，例如 `http://127.0.0.1:7890`。手动配置仅覆盖 GitDiff 本次及后续推送，不改写 Git 配置。SSH 仍使用原有 SSH 设置。使用 PAC 脚本的网络请手动指定代理。
 - 提交历史每页 60 条。首次提交与空树比较，合并提交与第一父提交比较。
 - 二进制、非 UTF-8 或单侧超过 2 MiB 的文件显示提示。
 
@@ -33,3 +34,16 @@ wails3 dev
 | `go vet ./...` | 检查 Go 代码 |
 
 Wails 构建任务会安装前端依赖、生成 Go 的 TypeScript 绑定并打包界面。运行桌面程序时需要能从 PATH 找到 Git。
+
+## 发布和更新
+
+应用会从公开的 GitHub Releases 检查更新。GitHub Actions 在推送版本标签后自动构建 macOS Apple Silicon 和 Windows x64 包，并发布 `checksums.txt`。
+
+发布新版本时，先同步修改 `internal/version/version.go` 和 `build/config.yml` 中的版本号，再提交并推送带 `v` 前缀的标签。
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+安装后的应用可以在“全局设置 → 软件更新”中检查、下载并重启安装。GitHub Actions 完成发布后，更新检查才会看到对应版本。

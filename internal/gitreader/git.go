@@ -61,10 +61,10 @@ const maxBlob = 2 << 20
 var objectID = regexp.MustCompile("^(?:[a-f0-9]{40}|[a-f0-9]{64})$")
 
 func git(dir string, args ...string) ([]byte, error) {
-	return runGit(dir, 20*time.Second, args...)
+	return runGit(dir, 20*time.Second, nil, args...)
 }
 
-func runGit(dir string, timeout time.Duration, args ...string) ([]byte, error) {
+func runGit(dir string, timeout time.Duration, env []string, args ...string) ([]byte, error) {
 	if !filepath.IsAbs(dir) {
 		return nil, errors.New("请选择本地仓库目录")
 	}
@@ -74,6 +74,7 @@ func runGit(dir string, timeout time.Duration, args ...string) ([]byte, error) {
 	cmd.Dir = dir
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1")
+	cmd.Env = append(cmd.Env, env...)
 	configure(cmd)
 	data, err := cmd.Output()
 	if ctx.Err() != nil {

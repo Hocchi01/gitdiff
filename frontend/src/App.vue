@@ -30,7 +30,6 @@ import {
 	Plus,
 	RefreshCw,
 	Rows2,
-	Settings,
 	X,
 } from '@lucide/vue'
 import { Events } from '@wailsio/runtime'
@@ -44,6 +43,7 @@ import {
 	type PushInfo,
 } from '../bindings/github.com/Hocchi01/gitdiff/internal/gitreader'
 import './style.css'
+import GlobalSettings from './GlobalSettings.vue'
 
 const DiffView = defineAsyncComponent(() => import('./DiffView.vue'))
 const FileView = defineAsyncComponent(() => import('./FileView.vue'))
@@ -82,7 +82,7 @@ async function push() {
 	pushing.add(repo)
 	message.value = undefined
 	try {
-		await Reader.Push(repo, info)
+		await Reader.Push(repo, info, settings.value.useSystemProxy ? '' : settings.value.proxyAddress)
 		notify(`${basename(repo)} · ${info.Branch} 推送成功`, true)
 	} catch (e) {
 		notify(`${basename(repo)} · ${info.Branch} 推送失败：${readable(e)}`)
@@ -148,13 +148,14 @@ function readSettings() {
 				? value.fontSize
 				: 13,
 			wordWrap: value.wordWrap === true,
+			useSystemProxy: value.useSystemProxy !== false || !value.proxyAddress,
+			proxyAddress: typeof value.proxyAddress === 'string' ? value.proxyAddress : '',
 		}
 	} catch {
-		return { fontFamily: fallbackFontChoices[0].value, fontSize: 13, wordWrap: false }
+		return { fontFamily: fallbackFontChoices[0].value, fontSize: 13, wordWrap: false, useSystemProxy: true, proxyAddress: '' }
 	}
 }
 const settings = ref(readSettings())
-const settingsOpen = ref(false)
 watch(settings, (value) => localStorage.setItem(settingsKey, JSON.stringify(value)), { deep: true })
 const logList = ref<HTMLElement>()
 const fileList = ref<HTMLElement>()
@@ -503,6 +504,7 @@ watch(
 )
 
 function keydown(e: KeyboardEvent) {
+	if (document.querySelector('dialog[open]')) return
 	if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'o') {
 		e.preventDefault()
 		void open()
@@ -586,6 +588,7 @@ onUnmounted(() => {
 			<Plus :size="18" />
 		</button>
 		<div class="spacer"></div>
+		<GlobalSettings v-model="settings" :fonts="fontChoices" />
 	</header>
 	<div v-if="message" class="notification" :class="{ success: message.success }" :role="message.success ? 'status' : 'alert'">
 		<span>{{ message.text }}</span>
@@ -836,37 +839,6 @@ onUnmounted(() => {
 					>
 						<FileText :size="14" />全文
 					</button>
-				</div>
-				<button
-					class="icon"
-					:class="{ on: settingsOpen }"
-					title="代码显示设置"
-					:aria-expanded="settingsOpen"
-					@click="settingsOpen = !settingsOpen"
-				>
-					<Settings :size="16" />
-				</button>
-				<div v-if="settingsOpen" class="settings-panel">
-					<label>
-						<span>代码字体</span>
-						<select v-model="settings.fontFamily">
-							<option v-for="font in fontChoices" :key="font.value" :value="font.value">
-								{{ font.label }}
-							</option>
-						</select>
-					</label>
-					<label>
-						<span>字号</span>
-						<select v-model.number="settings.fontSize">
-							<option v-for="size in [11, 12, 13, 14, 15, 16, 18, 20]" :key="size" :value="size">
-								{{ size }} px
-							</option>
-						</select>
-					</label>
-					<label class="settings-toggle">
-						<span>自动换行</span>
-						<input type="checkbox" v-model="settings.wordWrap" />
-					</label>
 				</div>
 			</div>
 			<div v-if="file && showDiff" class="versions">

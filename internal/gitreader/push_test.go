@@ -31,7 +31,7 @@ func status(t *testing.T, dir string) PushInfo {
 func TestPushUpstream(t *testing.T) {
 	dir, run, remote := pushRepo(t)
 	r := Reader{}
-	if start := status(t, dir); start.Ahead != 0 || start.Reason != "" || r.Push(dir, start) == nil {
+	if start := status(t, dir); start.Ahead != 0 || start.Reason != "" || r.Push(dir, start, "") == nil {
 		t.Fatal(start)
 	}
 	run("config", "remote.origin.push", "refs/heads/main:refs/heads/unwanted")
@@ -42,13 +42,13 @@ func TestPushUpstream(t *testing.T) {
 	if want.Ahead != 3 || want.Target != "refs/heads/release" || want.Remote != "origin" {
 		t.Fatal(want)
 	}
-	if err := r.Push(dir, want); err != nil {
+	if err := r.Push(dir, want, ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := run("--git-dir", remote, "show-ref"); got != want.Head+" refs/heads/release" {
 		t.Fatal(got)
 	}
-	if end := status(t, dir); end.Ahead != 0 || end.Reason != "" || r.Push(dir, want) == nil {
+	if end := status(t, dir); end.Ahead != 0 || end.Reason != "" || r.Push(dir, want, "") == nil {
 		t.Fatal(end)
 	}
 }
@@ -58,7 +58,7 @@ func TestPushUnavailable(t *testing.T) {
 	check := func() {
 		t.Helper()
 		s := status(t, dir)
-		if s.Reason == "" || (&Reader{}).Push(dir, s) == nil {
+		if s.Reason == "" || (&Reader{}).Push(dir, s, "") == nil {
 			t.Fatal(s)
 		}
 	}
@@ -76,7 +76,7 @@ func TestPushChangedTarget(t *testing.T) {
 	initial := status(t, dir)
 	check := func() {
 		t.Helper()
-		if err := (&Reader{}).Push(dir, initial); err == nil || !strings.Contains(err.Error(), "已变化") {
+		if err := (&Reader{}).Push(dir, initial, ""); err == nil || !strings.Contains(err.Error(), "已变化") {
 			t.Fatal(err)
 		}
 	}
@@ -107,7 +107,7 @@ func TestPushRejected(t *testing.T) {
 	if s.Ahead != 1 || s.Reason != "" {
 		t.Fatal(s)
 	}
-	if err := (&Reader{}).Push(dir, s); err == nil {
+	if err := (&Reader{}).Push(dir, s, ""); err == nil {
 		t.Fatal("expected non-fast-forward rejection")
 	}
 	if got := run("--git-dir", remote, "rev-parse", "release"); got != other {

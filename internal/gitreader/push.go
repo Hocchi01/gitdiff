@@ -70,7 +70,7 @@ func (*Reader) PushStatus(dir string) (PushInfo, error) {
 	return info, nil
 }
 
-func (r *Reader) Push(dir string, expected PushInfo) error {
+func (r *Reader) Push(dir string, expected PushInfo, proxy string) error {
 	current, err := r.PushStatus(dir)
 	if err != nil {
 		return err
@@ -84,9 +84,21 @@ func (r *Reader) Push(dir string, expected PushInfo) error {
 	if current.Ahead == 0 {
 		return errors.New("没有待推送的提交")
 	}
+	urls, err := git(dir, "remote", "get-url", "--push", "--all", "--", current.Remote)
+	if err != nil {
+		return err
+	}
+	if fmt.Sprintf("%x", sha256.Sum256(urls)) != current.DestinationID {
+		return errors.New("推送地址已变化，请刷新后重新推送")
+	}
+	env, args, err := proxyOptions(strings.TrimSpace(string(urls)), current.Remote, proxy)
+	if err != nil {
+		return err
+	}
 	// Pin the source even if another Git client switches branches during push.
-	_, err = runGit(dir, 2*time.Minute, "-c", "remote."+current.Remote+".mirror=false",
+	args = append(args, "-c", "remote."+current.Remote+".mirror=false",
 		"push", "--no-follow-tags", "--recurse-submodules=no", "--", current.Remote,
 		current.Head+":"+current.Target)
+	_, err = runGit(dir, 2*time.Minute, env, args...)
 	return err
 }
