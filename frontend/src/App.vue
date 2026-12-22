@@ -16,6 +16,7 @@ import {
 	ChevronDown,
 	Columns2,
 	FileCode2,
+	FileText,
 	FoldVertical,
 	FolderGit2,
 	FolderOpen,
@@ -82,7 +83,10 @@ function togglePanel(name: 'tree' | 'history' | 'files') {
 	state[name] = !state[name]
 	savePanelState()
 }
-const split = ref(true)
+type DisplayMode = 'split' | 'inline' | 'full'
+const displayMode = ref<DisplayMode>('split')
+const hasChange = computed(() => !!file.value?.Status)
+const showDiff = computed(() => hasChange.value && displayMode.value !== 'full')
 const fold = ref(true)
 const settingsKey = 'gitdiff.settings.v1'
 const fallbackFontChoices = [
@@ -167,12 +171,22 @@ async function loadTree(path: string) {
 	} catch (e) { if (requestID === treeRequestID) error.value = readable(e) }
 	finally { if (requestID === treeRequestID) treeBusy[path] = false }
 }
-function refreshTree() {
-	treeRequestID++
+async function refreshTree() {
+	const requestID = ++treeRequestID
+	const historyID = logID
 	for (const path of Object.keys(treeCache)) delete treeCache[path]
 	for (const path of Object.keys(treeBusy)) delete treeBusy[path]
 	void loadTree('')
 	for (const path of [...panelState().expanded].sort((a, b) => a.split('/').length - b.split('/').length)) void loadTree(path)
+	try {
+		const changes = await Reader.WorktreeChanges(dir.value)
+		if (requestID !== treeRequestID || historyID !== logID) return
+		worktreeFiles.value = changes ?? []
+		if (viewMode.value === 'tree' && file.value) selectTreeFile(file.value.Path)
+		else if (viewMode.value === 'worktree') selectWorktree(worktreeFiles.value.find(f => f.Path === file.value?.Path))
+	} catch (e) {
+		if (requestID === treeRequestID && historyID === logID) error.value = readable(e)
+	}
 }
 async function toggleTree(entry: Entry) {
 	const expanded = panelState().expanded
@@ -203,7 +217,7 @@ const statusLabel: Record<string, string> = {
 }
 const notice = computed(() => {
 	if (error.value) return error.value
-	if ((busy.log && !commits.value.length) || busy.files || busy.diff) return '正在读取…'
+	if ((busy.log && !commits.value.length) || (busy.files && viewMode.value === 'commit') || busy.diff) return '正在读取…'
 	if (!file.value) return selected.value ? '此次提交没有文件变更' : '选择目录文件或变更记录查看内容'
 	if (content.value?.Notice) return content.value.Notice
 	return undefined
@@ -251,12 +265,12 @@ async function history(append = false) {
 		if (!append) {
 			const last = saved.get(dir.value)
 			if (previousMode === 'tree' && previousPath) {
-				void selectTreeFile({ Path: previousPath, Name: basename(previousPath), IsDir: false, IsLink: false })
+				selectTreeFile(previousPath)
 			} else if (worktreeFiles.value.length && (previousMode === 'worktree' || !previousHash)) {
-				void selectWorktree(worktreeFiles.value[0])
+				selectWorktree(worktreeFiles.value[0])
 			} else if (commits.value.length) {
 				void selectCommit(commits.value.find((c) => c.Hash === (previousHash ?? last?.hash)) ?? commits.value[0], last?.path)
-			} else if (worktreeFiles.value.length) void selectWorktree(worktreeFiles.value[0])
+			} else if (worktreeFiles.value.length) selectWorktree(worktreeFiles.value[0])
 			await nextTick()
 			logList.value?.querySelector('.active')?.scrollIntoView({ block: 'nearest' })
 		}
@@ -271,27 +285,36 @@ async function history(append = false) {
 	}
 }
 
-async function selectWorktree(change = worktreeFiles.value[0]) {
-	listMode.value = 'worktree'
-	if (!change) {
-		viewMode.value = 'worktree'
-		selected.value = file.value = content.value = undefined
-		++diffID
-		busy.diff = false
-		return
-	}
-	viewMode.value = 'worktree'
-	file.value = change
-	selected.value = undefined
+async function loadContent() {
 	const id = ++diffID
-	busy.diff = true
+	const change = file.value
+	busy.diff = !!change
 	content.value = undefined
 	error.value = ''
+	if (!change) return
 	try {
-		const result = await Reader.CompareWorktree(dir.value, change)
+		let result: Content
+		if (!showDiff.value) result = await Reader.ReadFile(dir.value, change.Path)
+		else if (viewMode.value === 'commit') result = await Reader.Compare(dir.value, change)
+		else result = await Reader.CompareWorktree(dir.value, change)
 		if (id === diffID) content.value = result
 	} catch (e) { if (id === diffID) error.value = readable(e) }
 	finally { if (id === diffID) busy.diff = false }
+}
+
+function changeMode(mode: DisplayMode) {
+	const wasDiff = showDiff.value
+	displayMode.value = mode
+	if (wasDiff !== showDiff.value) void loadContent()
+}
+
+function selectWorktree(change = worktreeFiles.value[0]) {
+	++filesID
+	busy.files = false
+	viewMode.value = listMode.value = 'worktree'
+	selected.value = undefined
+	file.value = change
+	void loadContent()
 }
 
 function showCommitChanges() {
@@ -301,18 +324,11 @@ function showCommitChanges() {
 	else { viewMode.value = 'commit'; file.value = content.value = undefined }
 }
 
-async function selectTreeFile(entry: Entry) {
+function selectTreeFile(path: string) {
 	viewMode.value = 'tree'
-	file.value = { Path: entry.Path, OldPath: '', Status: '', Before: '', After: '', OldMode: '', Mode: '' }
-	const id = ++diffID
-	busy.diff = true
-	content.value = undefined
-	error.value = ''
-	try {
-		const result = await Reader.ReadFile(dir.value, entry.Path)
-		if (id === diffID) content.value = result
-	} catch (e) { if (id === diffID) error.value = readable(e) }
-	finally { if (id === diffID) busy.diff = false }
+	file.value = worktreeFiles.value.find(f => f.Path === path && f.Status !== 'D') ??
+		{ Path: path, OldPath: '', Status: '', Before: '', After: '', OldMode: '', Mode: '' }
+	void loadContent()
 }
 
 async function selectCommit(commit: Commit, path?: string) {
@@ -331,33 +347,22 @@ async function selectCommit(commit: Commit, path?: string) {
 		const result = await Reader.Changes(dir.value, commit.Hash)
 		if (id !== filesID) return
 		files.value = result ?? []
-		if (files.value.length)
-			void selectFile(files.value.find((f) => f.Path === path) ?? files.value[0])
+		if (viewMode.value === 'commit' && files.value.length)
+			selectFile(files.value.find((f) => f.Path === path) ?? files.value[0])
 		await nextTick()
 		fileList.value?.querySelector('.active')?.scrollIntoView({ block: 'nearest' })
 	} catch (e) {
-		if (id === filesID) error.value = readable(e)
+		if (id === filesID && viewMode.value === 'commit') error.value = readable(e)
 	} finally {
 		if (id === filesID) busy.files = false
 	}
 }
 
-async function selectFile(change: Change) {
-	if (listMode.value === 'worktree') return selectWorktree(change)
-	const id = ++diffID
-	busy.diff = true
+function selectFile(change: Change) {
+	viewMode.value = 'commit'
 	file.value = change
 	saved.set(dir.value, { hash: selected.value!.Hash, path: change.Path })
-	error.value = ''
-	content.value = undefined
-	try {
-		const result = await Reader.Compare(dir.value, change)
-		if (id === diffID) content.value = result
-	} catch (e) {
-		if (id === diffID) error.value = readable(e)
-	} finally {
-		if (id === diffID) busy.diff = false
-	}
+	void loadContent()
 }
 
 async function open() {
@@ -398,6 +403,7 @@ watch(
 		pickerError.value = ''
 		panelState()
 		viewMode.value = listMode.value = 'worktree'
+		worktreeFiles.value = []
 		treeRequestID++
 		for (const path of Object.keys(treeCache)) delete treeCache[path]
 		for (const path of Object.keys(treeBusy)) delete treeBusy[path]
@@ -596,7 +602,7 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
 							treeStatus[row.entry.Path] ? 'tree-status-' + treeStatus[row.entry.Path].status : '',
 						]"
 						:style="{ paddingLeft: (9 + row.depth * 14) + 'px' }"
-						:title="row.entry.Path + (treeStatus[row.entry.Path] ? ' · ' + treeStatus[row.entry.Path].label : '')" @click="row.entry.IsDir ? toggleTree(row.entry) : selectTreeFile(row.entry)">
+						:title="row.entry.Path + (treeStatus[row.entry.Path] ? ' · ' + treeStatus[row.entry.Path].label : '')" @click="row.entry.IsDir ? toggleTree(row.entry) : selectTreeFile(row.entry.Path)">
 						<ChevronRight v-if="row.entry.IsDir" :size="13" :class="{ rotated: panelState().expanded.includes(row.entry.Path) }" />
 						<span v-else class="tree-indent"></span>
 						<FolderOpen v-if="row.entry.IsDir" :size="15" />
@@ -669,45 +675,54 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
 					>{{ file?.Path || '代码差异' }}</span
 				>
 				<div class="spacer"></div>
-				<button
-					v-if="viewMode !== 'tree'"
-					class="icon"
-					:disabled="!diff"
-					title="上一处变更"
-					@click="diff?.jump('previous')"
-				>
-					<ArrowUp :size="16" />
-				</button>
-				<button
-					v-if="viewMode !== 'tree'"
-					class="icon"
-					:disabled="!diff"
-					title="下一处变更"
-					@click="diff?.jump('next')"
-				>
-					<ArrowDown :size="16" />
-				</button>
-				<button
-					v-if="viewMode !== 'tree'"
-					class="icon"
-					:class="{ on: fold }"
-					title="折叠未修改区域"
-					@click="fold = !fold"
-				>
-					<FoldVertical :size="16" />
-				</button>
-				<div v-if="viewMode !== 'tree'" class="modes">
+				<template v-if="showDiff">
 					<button
-						:class="{ on: split }"
-						@click="split = true"
+						class="icon"
+						:disabled="!diff"
+						title="上一处变更"
+						@click="diff?.jump('previous')"
+					>
+						<ArrowUp :size="16" />
+					</button>
+					<button
+						class="icon"
+						:disabled="!diff"
+						title="下一处变更"
+						@click="diff?.jump('next')"
+					>
+						<ArrowDown :size="16" />
+					</button>
+					<button
+						class="icon"
+						:class="{ on: fold }"
+						title="折叠未修改区域"
+						@click="fold = !fold"
+					>
+						<FoldVertical :size="16" />
+					</button>
+				</template>
+				<div v-if="hasChange" class="modes" role="group" aria-label="查看模式">
+					<button
+						:class="{ on: displayMode === 'split' }"
+						:aria-pressed="displayMode === 'split'"
+						@click="changeMode('split')"
 					>
 						<Columns2 :size="14" />双栏
 					</button>
 					<button
-						:class="{ on: !split }"
-						@click="split = false"
+						:class="{ on: displayMode === 'inline' }"
+						:aria-pressed="displayMode === 'inline'"
+						@click="changeMode('inline')"
 					>
 						<Rows2 :size="14" />行内
+					</button>
+					<button
+						:class="{ on: displayMode === 'full' }"
+						:aria-pressed="displayMode === 'full'"
+						title="查看磁盘上的最新文件"
+						@click="changeMode('full')"
+					>
+						<FileText :size="14" />全文
 					</button>
 				</div>
 				<button
@@ -742,15 +757,12 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
 					</label>
 				</div>
 			</div>
-			<div
-				v-if="file && viewMode !== 'tree'"
-				class="versions"
-			>
-				<span>{{ file.OldPath || '修改前' }} · {{ file.OldMode }}</span>
-				<span
-					>{{ file.OldPath ? file.Path : '修改后' }} · {{ file.Mode }} ·
-					{{ selected?.Hash.slice(0, 7) }}</span
-				>
+			<div v-if="file && showDiff" class="versions">
+				<span>{{ file.OldPath || '修改前' }}{{ file.OldMode ? ' · ' + file.OldMode : '' }}</span>
+				<span>
+					{{ file.OldPath ? file.Path : '修改后' }}{{ file.Mode ? ' · ' + file.Mode : '' }} ·
+					{{ viewMode === 'commit' ? selected?.Hash.slice(0, 7) : '工作区' }}
+				</span>
 			</div>
 			<div
 				v-if="notice"
@@ -759,7 +771,7 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
 				<BookOpen :size="26" />{{ notice }}
 			</div>
 			<FileView
-				v-else-if="content && file && viewMode === 'tree'"
+				v-else-if="content && file && !showDiff"
 				:path="file.Path"
 				:value="content.Modified"
 				:font-family="settings.fontFamily"
@@ -772,7 +784,7 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
 				:path="file.Path"
 				:original="content.Original"
 				:modified="content.Modified"
-				:split="split"
+				:split="displayMode === 'split'"
 				:fold="fold"
 				:font-family="settings.fontFamily"
 				:font-size="settings.fontSize"
@@ -783,7 +795,8 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
 	<footer>
 		<FolderGit2 :size="14" /><span>{{ dir || '本地仓库' }}</span>
 		<div class="spacer"></div>
-		<template v-if="selected && viewMode === 'commit'"
+		<span v-if="file && !showDiff">工作区 · 磁盘文件</span>
+		<template v-else-if="selected && viewMode === 'commit'"
 			><GitCommitHorizontal :size="15" /><code>{{ selected.Hash.slice(0, 7) }}</code
 			><span>{{ selected.Subject }}</span></template
 		>

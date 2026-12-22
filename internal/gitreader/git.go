@@ -158,6 +158,9 @@ func (*Reader) ReadFile(dir, rel string) (Content, error) {
 	}
 	path := filepath.Join(root, clean)
 	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return Content{Notice: "工作区中找不到此文件，可能已删除或重命名"}, nil
+	}
 	if err != nil {
 		return Content{}, err
 	}

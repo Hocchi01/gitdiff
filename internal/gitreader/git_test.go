@@ -136,6 +136,14 @@ func TestWorktreeAndTree(t *testing.T) {
 	if err != nil || diff.Original != "base\n" || diff.Modified != "final\n" {
 		t.Fatal(diff, err)
 	}
+	current, err := r.ReadFile(dir, tracked.Path)
+	if err != nil || current.Modified != "final\n" || current.Original != "" || current.Notice != "" {
+		t.Fatal(current, err)
+	}
+	missing, err := r.ReadFile(dir, "gone.txt")
+	if err != nil || missing.Notice == "" || missing.Modified != "" {
+		t.Fatal(missing, err)
+	}
 	if byPath["new file.txt"].Status != "?" {
 		t.Fatal(changes)
 	}
