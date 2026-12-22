@@ -39,7 +39,7 @@ Wails 构建任务会安装前端依赖、生成 Go 的 TypeScript 绑定并打�
 
 应用会从公开的 GitHub Releases 检查更新。GitHub Actions 在推送版本标签后自动构建 macOS Apple Silicon 和 Windows x64 包，并发布 `checksums.txt`。
 
-发布新版本时，先同步修改 `internal/version/version.go` 和 `build/config.yml` 中的版本号，再提交并推送带 `v` 前缀的标签。
+发布新版本时，提交代码后直接推送带 `v` 前缀的标签。工作流会把标签版本写入应用和安装包元数据。
 
 ```sh
 git tag v0.1.0

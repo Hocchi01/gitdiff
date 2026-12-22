@@ -35,6 +35,26 @@ jobs:
         with:
           node-version: '22.12.x'
 
+      - name: Set release version
+        shell: bash
+        run: |
+          python - "${GITHUB_REF_NAME#v}" <<'PY'
+          from pathlib import Path
+          import sys
+
+          version = sys.argv[1]
+          paths = [Path("internal/version/version.go"), *Path("build").rglob("*")]
+          for path in paths:
+              if not path.is_file():
+                  continue
+              try:
+                  content = path.read_text()
+              except UnicodeDecodeError:
+                  continue
+              if "0.1.0" in content:
+                  path.write_text(content.replace("0.1.0", version))
+          PY
+
       - name: Install Wails CLI
         shell: bash
         run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
