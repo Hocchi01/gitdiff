@@ -17,6 +17,19 @@ type PushInfo struct {
 	DestinationID string
 	Ahead         int
 	AheadKnown    bool
+	Behind        int
+	BehindKnown   bool
+	Reason        string
+}
+
+type PullInfo struct {
+	Branch        string
+	Head          string
+	Remote        string
+	Target        string
+	DestinationID string
+	Behind        int
+	BehindKnown   bool
 	Reason        string
 }
 
@@ -58,7 +71,65 @@ func upstreamStatus(dir string) (PushInfo, error) {
 	}
 	info.Ahead, err = strconv.Atoi(strings.TrimSpace(string(count)))
 	info.AheadKnown = err == nil
+	if err != nil {
+		return info, err
+	}
+	count, err = git(dir, "rev-list", "--count", "HEAD..@{upstream}", "--")
+	if err != nil {
+		info.Reason = "无法读取本地上游记录，请检查上游分支或执行 git fetch"
+		return info, nil
+	}
+	info.Behind, err = strconv.Atoi(strings.TrimSpace(string(count)))
+	info.BehindKnown = err == nil
 	return info, err
+}
+
+// PullStatus uses only local refs and the fetch URL identity.
+func (*Reader) PullStatus(dir string) (PullInfo, error) {
+	status, err := upstreamStatus(dir)
+	info := PullInfo{Branch: status.Branch, Head: status.Head, Remote: status.Remote, Target: status.Target,
+		Behind: status.Behind, BehindKnown: status.BehindKnown, Reason: status.Reason}
+	if err != nil || info.Reason != "" {
+		return info, err
+	}
+	urls, err := git(dir, "remote", "get-url", "--all", "--", info.Remote)
+	if err != nil {
+		return info, err
+	}
+	if strings.Contains(strings.TrimSuffix(string(urls), "\n"), "\n") {
+		info.Reason = "远程仓库配置了多个拉取地址，请在终端确认目标"
+		return info, nil
+	}
+	info.DestinationID = fmt.Sprintf("%x", sha256.Sum256(urls))
+	return info, nil
+}
+
+func (r *Reader) Pull(dir string, expected PullInfo, proxy string) error {
+	current, err := r.PullStatus(dir)
+	if err != nil {
+		return err
+	}
+	if current != expected {
+		return errors.New("分支、提交或上游已变化，请刷新后重新拉取")
+	}
+	if current.Reason != "" {
+		return errors.New(current.Reason)
+	}
+	urls, err := git(dir, "remote", "get-url", "--all", "--", current.Remote)
+	if err != nil {
+		return err
+	}
+	if fmt.Sprintf("%x", sha256.Sum256(urls)) != current.DestinationID {
+		return errors.New("拉取地址已变化，请刷新后重新拉取")
+	}
+	env, args, err := proxyOptions(strings.TrimSpace(string(urls)), current.Remote, proxy)
+	if err != nil {
+		return err
+	}
+	target := strings.TrimPrefix(current.Target, "refs/heads/")
+	args = append(args, "pull", "--ff-only", "--no-rebase", "--no-autostash", "--", current.Remote, target)
+	_, err = runGit(dir, 2*time.Minute, env, args...)
+	return err
 }
 
 // PushStatus uses only local refs. Never send the potentially credentialed URL to the UI.

@@ -43,6 +43,7 @@ import {
 	type Content,
 	type Entry,
 	type PushInfo,
+	type PullInfo,
 	type TabStatus,
 } from '../bindings/github.com/Hocchi01/gitdiff/internal/gitreader'
 import './style.css'
@@ -113,10 +114,16 @@ const saved = new Map<string, { hash: string; path: string }>()
 const historyCache = new Map<string, { commits: Commit[]; more: boolean }>()
 const branch = ref('')
 const pushInfo = ref<PushInfo>()
+const pullInfo = ref<PullInfo>()
 const pushError = ref('')
+const pullError = ref('')
 const pushing = reactive(new Set<string>())
+const pulling = reactive(new Set<string>())
 const isPushing = computed(() => pushing.has(dir.value))
-const canPush = computed(() => !isPushing.value && !pushError.value && !pushInfo.value?.Reason && (pushInfo.value?.Ahead ?? 0) > 0)
+const isPulling = computed(() => pulling.has(dir.value))
+const isSyncing = computed(() => isPushing.value || isPulling.value)
+const canPush = computed(() => !isSyncing.value && !pushError.value && !pushInfo.value?.Reason && (pushInfo.value?.Ahead ?? 0) > 0)
+const canPull = computed(() => !isSyncing.value && !!pullInfo.value && !pullError.value && !pullInfo.value.Reason)
 const pushTitle = computed(() => {
 	const info = pushInfo.value
 	if (isPushing.value) return '正在推送…'
@@ -147,6 +154,35 @@ async function push() {
 	} finally {
 		pushing.delete(repo)
 		if (repo === dir.value) {
+			pushInfo.value = undefined
+			void refresh()
+		} else queueStatus(repo)
+	}
+}
+const pullTitle = computed(() => {
+	const info = pullInfo.value
+	if (isPulling.value) return '正在拉取…'
+	if (pullError.value) return pullError.value
+	if (!info) return '正在读取上游状态…'
+	if (info.Reason) return info.Reason
+	const target = info.Remote + '/' + info.Target.replace(/^refs\/heads\//, '')
+	return info.Behind ? `将从 ${target} 拉取 ${info.Behind} 个提交` : `从 ${target} 拉取最新提交`
+})
+async function pull() {
+	const repo = dir.value
+	const info = pullInfo.value
+	if (!repo || !info || !canPull.value) return
+	pulling.add(repo)
+	message.value = undefined
+	try {
+		await Reader.Pull(repo, info, settings.value.useSystemProxy ? '' : settings.value.proxyAddress)
+		notify(`${basename(repo)} · ${info.Branch} 拉取成功`, true)
+	} catch (e) {
+		notify(`${basename(repo)} · ${info.Branch} 拉取失败：${readable(e)}`)
+	} finally {
+		pulling.delete(repo)
+		if (repo === dir.value) {
+			pullInfo.value = undefined
 			pushInfo.value = undefined
 			void refresh()
 		} else queueStatus(repo)
@@ -190,7 +226,8 @@ const showDiff = computed(() => hasChange.value && displayMode.value !== 'full')
 const fold = ref(true)
 const settingsKey = 'gitdiff.settings.v1'
 const fallbackFontChoices = [
-	{ label: 'Menlo / Consolas', value: 'Menlo, Consolas, monospace' },
+	{ label: 'Menlo', value: 'Menlo' },
+	{ label: 'Consolas', value: 'Consolas' },
 	{ label: '系统等宽字体', value: 'monospace' },
 ]
 const fontChoices = ref(fallbackFontChoices)
@@ -198,10 +235,15 @@ function readSettings() {
 	try {
 		const value = JSON.parse(localStorage.getItem(settingsKey) ?? '{}')
 		return {
-			fontFamily:
-				typeof value.fontFamily === 'string' && value.fontFamily.length < 256
-					? value.fontFamily
-					: fallbackFontChoices[0].value,
+			fontFamilies: Array.isArray(value.fontFamilies)
+				? value.fontFamilies
+						.filter((font: unknown): font is string =>
+							typeof font === 'string' && font.length > 0 && font.length < 256,
+						)
+						.slice(0, 12)
+				: typeof value.fontFamily === 'string' && value.fontFamily.length < 256
+					? [value.fontFamily]
+					: fallbackFontChoices.map(font => font.value),
 			fontSize: [11, 12, 13, 14, 15, 16, 18, 20].includes(value.fontSize)
 				? value.fontSize
 				: 13,
@@ -210,10 +252,15 @@ function readSettings() {
 			proxyAddress: typeof value.proxyAddress === 'string' ? value.proxyAddress : '',
 		}
 	} catch {
-		return { fontFamily: fallbackFontChoices[0].value, fontSize: 13, wordWrap: false, useSystemProxy: true, proxyAddress: '' }
+		return { fontFamilies: fallbackFontChoices.map(font => font.value), fontSize: 13, wordWrap: false, useSystemProxy: true, proxyAddress: '' }
 	}
 }
 const settings = ref(readSettings())
+const fontFamily = computed(() => {
+	const families = settings.value.fontFamilies.length ? [...settings.value.fontFamilies] : fallbackFontChoices.map(font => font.value)
+	if (!families.includes('monospace')) families.push('monospace')
+	return families.join(', ')
+})
 watch(settings, (value) => localStorage.setItem(settingsKey, JSON.stringify(value)), { deep: true })
 const logList = ref<HTMLElement>()
 const fileList = ref<HTMLElement>()
@@ -351,10 +398,11 @@ async function refresh(append = false) {
 			return
 		}
 		refreshTree()
-		const [page, pending, status] = await Promise.all([
+		const [page, pending, status, incomingStatus] = await Promise.all([
 			Reader.History(repo, 0),
 			Reader.WorktreeStatus(repo),
 			Reader.PushStatus(repo).catch(e => readable(e)),
+			Reader.PullStatus(repo).catch(e => readable(e)),
 		])
 		if (id !== logID) return
 		const incoming = page.Commits ?? []
@@ -374,6 +422,14 @@ async function refresh(append = false) {
 		} else {
 			pushError.value = ''
 			pushInfo.value = status
+		}
+		pullInfo.value = undefined
+		if (typeof incomingStatus === 'string') pullError.value = incomingStatus
+		else if (incomingStatus.Branch !== page.Branch || incomingStatus.Head !== (incoming[0]?.Hash ?? '')) {
+			pullError.value = '分支已变化，请刷新后重试'
+		} else {
+			pullError.value = ''
+			pullInfo.value = incomingStatus
 		}
 		tabStatus.set(repo, {
 			Dirty: pending.Dirty,
@@ -555,6 +611,8 @@ watch(
 		selected.value = file.value = content.value = undefined
 		branch.value = error.value = pushError.value = ''
 		pushInfo.value = undefined
+		pullInfo.value = undefined
+		pullError.value = ''
 		files.value = []
 		commits.value = []
 		more.value = false
@@ -597,11 +655,11 @@ onMounted(async () => {
 		const installed = await Picker.Fonts()
 		const scanned = (installed ?? []).map((name) => ({
 			label: name,
-			value: JSON.stringify(name) + ', monospace',
+			value: JSON.stringify(name),
 		}))
 		const choices = [...scanned, ...fallbackFontChoices]
-		if (!choices.some((font) => font.value === settings.value.fontFamily)) {
-			choices.unshift({ label: settings.value.fontFamily, value: settings.value.fontFamily })
+		for (const family of settings.value.fontFamilies) {
+			if (!choices.some((font) => font.value === family)) choices.unshift({ label: family, value: family })
 		}
 		fontChoices.value = choices
 	} catch (e) {
@@ -804,6 +862,11 @@ onUnmounted(() => {
 					</button>
 					<span class="spacer"></span>
 					<span class="branch" :title="branch"><GitBranch :size="13" /><span>{{ branch }}</span></span>
+					<button class="push" :disabled="!canPull" :title="pullTitle" :aria-busy="isPulling" @click="pull">
+						<LoaderCircle v-if="isPulling" class="spin" :size="14" />
+						<ArrowDown v-else :size="14" />
+						{{ isPulling ? '拉取中' : '拉取 ' + (pullError || pullInfo?.Reason ? '–' : pullInfo?.Behind ?? '…') }}
+					</button>
 					<button class="push" :disabled="!canPush" :title="pushTitle" :aria-busy="isPushing" @click="push">
 						<LoaderCircle v-if="isPushing" class="spin" :size="14" />
 						<ArrowUp v-else :size="14" />
@@ -934,7 +997,7 @@ onUnmounted(() => {
 				v-else-if="content && file && !showDiff"
 				:path="file.Path"
 				:value="content.Modified"
-				:font-family="settings.fontFamily"
+				:font-family="fontFamily"
 				:font-size="settings.fontSize"
 				:word-wrap="settings.wordWrap"
 			/>
@@ -946,7 +1009,7 @@ onUnmounted(() => {
 				:modified="content.Modified"
 				:split="displayMode === 'split'"
 				:fold="fold"
-				:font-family="settings.fontFamily"
+				:font-family="fontFamily"
 				:font-size="settings.fontSize"
 				:word-wrap="settings.wordWrap"
 			/>

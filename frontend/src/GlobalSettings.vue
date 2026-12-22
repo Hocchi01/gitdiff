@@ -1,17 +1,17 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { Settings, X, Globe, Type, Download, RefreshCw } from '@lucide/vue'
+import { Settings, X, Globe, Type, Download, RefreshCw, ArrowUp, ArrowDown, Plus, Trash2 } from '@lucide/vue'
 import { Service as Updater, type Info } from '../bindings/github.com/Hocchi01/gitdiff/internal/appupdate'
 
 type Preferences = {
-	fontFamily: string
+	fontFamilies: string[]
 	fontSize: number
 	wordWrap: boolean
 	useSystemProxy: boolean
 	proxyAddress: string
 }
 const settings = defineModel<Preferences>({ required: true })
-defineProps<{ fonts: Array<{ label: string; value: string }> }>()
+const props = defineProps<{ fonts: Array<{ label: string; value: string }> }>()
 const drawerOpen = ref(false)
 const draft = ref({ ...settings.value })
 const invalid = ref(false)
@@ -26,12 +26,28 @@ const updateActionLabel = computed(() => {
 })
 
 function openDrawer() {
-	draft.value = { ...settings.value }
+	draft.value = { ...settings.value, fontFamilies: [...settings.value.fontFamilies] }
 	invalid.value = false
 	update.value = undefined
 	updateError.value = ''
 	updateReady.value = false
 	drawerOpen.value = true
+}
+
+function addFont() {
+	const next = props.fonts.find(font => !draft.value.fontFamilies.includes(font.value))
+	if (next) draft.value.fontFamilies.push(next.value)
+}
+
+function removeFont(index: number) {
+	draft.value.fontFamilies.splice(index, 1)
+}
+
+function moveFont(index: number, offset: number) {
+	const target = index + offset
+	if (target < 0 || target >= draft.value.fontFamilies.length) return
+	const [font] = draft.value.fontFamilies.splice(index, 1)
+	draft.value.fontFamilies.splice(target, 0, font)
 }
 
 function closeDrawer() {
@@ -55,7 +71,7 @@ function save() {
 		invalid.value = true
 		return
 	}
-	settings.value = { ...value, proxyAddress }
+	settings.value = { ...value, fontFamilies: [...value.fontFamilies], proxyAddress }
 	closeDrawer()
 }
 
@@ -107,11 +123,20 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
 			<div class="drawer-content">
 			<div class="group">
 				<h3><Type :size="15" />代码显示</h3>
-				<label>代码字体
-					<select v-model="draft.fontFamily">
-						<option v-for="font in fonts" :key="font.value" :value="font.value">{{ font.label }}</option>
-					</select>
-				</label>
+				<div class="font-settings">
+					<div class="font-heading"><span>代码字体优先级</span><button class="font-add" type="button" :disabled="draft.fontFamilies.length >= 12 || draft.fontFamilies.length >= fonts.length" @click="addFont"><Plus :size="14" />添加字体</button></div>
+					<div v-for="(family, index) in draft.fontFamilies" :key="index" class="font-row">
+						<span class="font-index">{{ index + 1 }}</span>
+						<select v-model="draft.fontFamilies[index]" :aria-label="`第 ${index + 1} 优先字体`">
+							<option v-for="font in fonts" :key="font.value" :value="font.value">{{ font.label }}</option>
+						</select>
+						<button class="font-order" type="button" :disabled="index === 0" :aria-label="`第 ${index + 1} 项上移`" @click="moveFont(index, -1)"><ArrowUp :size="14" /></button>
+						<button class="font-order" type="button" :disabled="index === draft.fontFamilies.length - 1" :aria-label="`第 ${index + 1} 项下移`" @click="moveFont(index, 1)"><ArrowDown :size="14" /></button>
+						<button class="font-order" type="button" :disabled="draft.fontFamilies.length === 1" :aria-label="`移除第 ${index + 1} 项`" @click="removeFont(index)"><Trash2 :size="14" /></button>
+					</div>
+					<div class="font-preview" :style="{ fontFamily: [...draft.fontFamilies, 'monospace'].join(', ') }">Aa 0123 · 中文字体预览</div>
+					<div class="font-help">字符按顺序使用可显示它的字体</div>
+				</div>
 				<label>字号
 					<select v-model.number="draft.fontSize">
 						<option v-for="size in [11, 12, 13, 14, 15, 16, 18, 20]" :key="size" :value="size">{{ size }} px</option>
@@ -198,6 +223,16 @@ h3 { justify-content: flex-start; font-size: 13px; color: var(--accent); }
 .drawer-content { flex: 1; min-height: 0; overflow: auto; }
 .group, .actions { padding: 16px 20px; border-top: 1px solid var(--line); }
 .group { display: grid; gap: 12px; }
+.font-settings { display: grid; gap: 8px; }
+.font-heading, .font-row { display: flex; align-items: center; gap: 6px; }
+.font-heading { justify-content: space-between; font-size: 13px; }
+.font-index { width: 14px; color: var(--muted); text-align: center; font-size: 11px; }
+.font-row select { flex: 1; width: 1px; }
+.font-order, .font-add { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 29px; padding: 0 7px; border: 1px solid #394352; border-radius: 4px; background: #202630; color: inherit; }
+.font-order:disabled, .font-add:disabled { opacity: .4; }
+.font-add { color: var(--accent); }
+.font-preview { padding: 10px; border: 1px solid var(--line); border-radius: 4px; background: #14171d; font-size: 16px; }
+.font-help { color: var(--muted); font-size: 11px; }
 select, input[type=text] {
 	box-sizing: border-box;
 	width: 66%;

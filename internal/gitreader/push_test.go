@@ -114,3 +114,60 @@ func TestPushRejected(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestPullFastForward(t *testing.T) {
+	dir, run, _ := pushRepo(t)
+	reader := Reader{}
+	if got := status(t, dir); got.Behind != 0 || !got.BehindKnown {
+		t.Fatal(got)
+	}
+	base := run("rev-parse", "HEAD")
+	incoming := run("commit-tree", "HEAD^{tree}", "-p", base, "-m", "incoming")
+	run("push", "origin", incoming+":refs/heads/release")
+	run("fetch", "origin")
+	want, err := reader.PullStatus(dir)
+	if err != nil || want.Behind != 1 || want.Branch != "main" || want.Target != "refs/heads/release" {
+		t.Fatal(want, err)
+	}
+	if err := reader.Pull(dir, want, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := run("rev-parse", "HEAD"); got != incoming {
+		t.Fatalf("HEAD = %s, want %s", got, incoming)
+	}
+	if err := reader.Pull(dir, want, ""); err == nil || !strings.Contains(err.Error(), "已变化") {
+		t.Fatal("expected changed status error", err)
+	}
+}
+
+func TestPullRejectsDivergedBranch(t *testing.T) {
+	dir, run, remote := pushRepo(t)
+	run("commit", "--allow-empty", "-m", "local")
+	localHead := run("rev-parse", "HEAD")
+	remoteRun := func(args ...string) string { return run(append([]string{"--git-dir", remote}, args...)...) }
+	base := remoteRun("rev-parse", "refs/heads/release")
+	incoming := run("commit-tree", "HEAD^{tree}", "-p", base, "-m", "incoming")
+	run("push", "origin", incoming+":refs/heads/release")
+	run("fetch", "origin")
+	info, err := (&Reader{}).PullStatus(dir)
+	if err != nil || info.Behind != 1 {
+		t.Fatal(info, err)
+	}
+	if err := (&Reader{}).Pull(dir, info, ""); err == nil {
+		t.Fatal("expected divergent pull to fail")
+	}
+	if got := run("rev-parse", "HEAD"); got != localHead {
+		t.Fatal("pull changed the local HEAD", got)
+	}
+}
+
+func TestPullUnavailable(t *testing.T) {
+	dir, run := repo(t)
+	if info, err := (&Reader{}).PullStatus(dir); err != nil || info.Reason == "" {
+		t.Fatal(info, err)
+	}
+	run("commit", "--allow-empty", "-m", "base")
+	if info, err := (&Reader{}).PullStatus(dir); err != nil || info.Reason == "" {
+		t.Fatal(info, err)
+	}
+}
