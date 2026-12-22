@@ -504,7 +504,7 @@ watch(
 )
 
 function keydown(e: KeyboardEvent) {
-	if (document.querySelector('dialog[open]')) return
+	if (document.querySelector('[data-settings-drawer]')) return
 	if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'o') {
 		e.preventDefault()
 		void open()

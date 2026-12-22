@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { Settings, X, Globe, Type, Download, RefreshCw } from '@lucide/vue'
 import { Service as Updater, type Info } from '../bindings/github.com/Hocchi01/gitdiff/internal/appupdate'
 
@@ -12,7 +12,7 @@ type Preferences = {
 }
 const settings = defineModel<Preferences>({ required: true })
 defineProps<{ fonts: Array<{ label: string; value: string }> }>()
-const dialog = ref<HTMLDialogElement>()
+const drawerOpen = ref(false)
 const draft = ref({ ...settings.value })
 const invalid = ref(false)
 const update = ref<Info>()
@@ -25,10 +25,21 @@ const updateActionLabel = computed(() => {
 	return '检查更新'
 })
 
-function open() {
+function openDrawer() {
 	draft.value = { ...settings.value }
 	invalid.value = false
-	dialog.value?.showModal()
+	update.value = undefined
+	updateError.value = ''
+	updateReady.value = false
+	drawerOpen.value = true
+}
+
+function closeDrawer() {
+	drawerOpen.value = false
+}
+
+function keydown(event: KeyboardEvent) {
+	if (event.key === 'Escape') closeDrawer()
 }
 
 function validProxy(address: string) {
@@ -45,7 +56,7 @@ function save() {
 		return
 	}
 	settings.value = { ...value, proxyAddress }
-	dialog.value?.close()
+	closeDrawer()
 }
 
 async function updateAction() {
@@ -74,18 +85,26 @@ function readableError(error: unknown) {
 	if (error instanceof Error) return error.message
 	return String(error)
 }
+
+watch(drawerOpen, (visible) => {
+	if (visible) window.addEventListener('keydown', keydown)
+	else window.removeEventListener('keydown', keydown)
+})
+onUnmounted(() => window.removeEventListener('keydown', keydown))
 </script>
 
 <template>
-	<button class="icon" title="全局设置" aria-label="全局设置" aria-haspopup="dialog" @click="open">
+	<button class="icon" title="全局设置" aria-label="全局设置" aria-haspopup="dialog" :aria-expanded="drawerOpen" @click="openDrawer">
 		<Settings :size="18" />
 	</button>
-	<dialog ref="dialog" aria-labelledby="settings-title">
-		<form @submit.prevent="save">
-			<div class="title">
+	<div v-if="drawerOpen" class="settings-layer" data-settings-drawer @click.self="closeDrawer">
+		<aside class="settings-drawer" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+			<form @submit.prevent="save">
+			<div class="drawer-title">
 				<h2 id="settings-title">全局设置</h2>
-				<button class="icon" type="button" title="关闭" @click="dialog?.close()"><X :size="17" /></button>
+				<button class="icon" type="button" title="关闭" @click="closeDrawer"><X :size="17" /></button>
 			</div>
+			<div class="drawer-content">
 			<div class="group">
 				<h3><Type :size="15" />代码显示</h3>
 				<label>代码字体
@@ -129,34 +148,54 @@ function readableError(error: unknown) {
 					{{ updateBusy ? '处理中…' : updateActionLabel }}
 				</button>
 			</div>
+			</div>
 			<div class="actions">
-				<button type="button" @click="dialog?.close()">取消</button>
+				<button type="button" @click="closeDrawer">取消</button>
 				<button type="submit">保存</button>
 			</div>
-		</form>
-	</dialog>
+			</form>
+		</aside>
+	</div>
 </template>
 
 <style scoped>
-dialog {
-	width: min(400px, 90vw);
-	padding: 0;
-	border-radius: 8px;
-	border: 1px solid #394352;
+.settings-layer {
+	position: fixed;
+	inset: 0;
+	z-index: 50;
+	display: flex;
+	justify-content: flex-end;
+	background: #06080d99;
+}
+.settings-drawer {
+	width: min(430px, 100vw);
+	height: 100%;
+	box-sizing: border-box;
 	background: var(--panel);
 	color: inherit;
-	box-shadow: 0 18px 50px #0008;
+	border-left: 1px solid #394352;
+	box-shadow: -12px 0 36px #0008;
+	animation: drawer-in 160ms ease-out;
 }
-dialog::backdrop { background: #06080d99; }
-.title, h3, .actions, label {
+.settings-drawer form {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+}
+.drawer-title, h3, .actions, label {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
 	gap: 8px;
 }
-.title { padding: 12px 14px 12px 20px; }
+.drawer-title {
+	padding: 16px 14px 16px 20px;
+	border-bottom: 1px solid var(--line);
+	flex: none;
+}
 h2, h3 { margin: 0; font-size: 15px; font-weight: 600; }
 h3 { justify-content: flex-start; font-size: 13px; color: var(--accent); }
+.drawer-content { flex: 1; min-height: 0; overflow: auto; }
 .group, .actions { padding: 16px 20px; border-top: 1px solid var(--line); }
 .group { display: grid; gap: 12px; }
 select, input[type=text] {
@@ -191,8 +230,9 @@ input[aria-invalid=true] { border-color: #fa6470; }
 .update-button:hover { filter: brightness(1.15); }
 .spinning { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
-.actions { justify-content: flex-end; }
+.actions { justify-content: flex-end; flex: none; background: #151a22; }
 .actions button { padding: 7px 17px; border-radius: 5px; background: #29303a; }
 .actions button[type=submit] { color: #102624; background: var(--accent); font-weight: 600; }
 .actions button:hover { filter: brightness(1.12); }
+@keyframes drawer-in { from { transform: translateX(24px); opacity: .7; } to { transform: translateX(0); opacity: 1; } }
 </style>
