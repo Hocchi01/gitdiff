@@ -65,7 +65,14 @@ jobs:
         run: |
           wails3 package
           mkdir -p dist
-          ditto -c -k --sequesterRsrc --keepParent bin/gitdiff.app dist/gitdiff-darwin-arm64.zip
+          archive=dist/gitdiff-darwin-arm64.zip
+          # Wails accepts only one top-level entry. Exclude __MACOSX metadata.
+          ditto -c -k --norsrc --keepParent bin/gitdiff.app "$archive"
+          roots=$(unzip -Z1 "$archive" | cut -d/ -f1 | sort -u)
+          if [[ "$roots" != "gitdiff.app" ]]; then
+            echo "Unexpected macOS update archive roots: $roots" >&2
+            exit 1
+          fi
 
       - name: Build Windows executable
         if: matrix.platform == 'windows'
