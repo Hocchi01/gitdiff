@@ -20,6 +20,16 @@ func validateProxy(raw string) error {
 	return errors.New("代理地址无效，请填写协议、主机和端口，例如 http://127.0.0.1:7890")
 }
 
+// SystemProxyForURL returns the OS proxy selected for an HTTP(S) URL.
+// An empty result means the OS selected a direct connection.
+func SystemProxyForURL(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
+		return "", errors.New("更新地址无效")
+	}
+	return systemProxy(u)
+}
+
 // An empty override selects the OS proxy. Git's own settings take precedence
 // over environment defaults, whereas a manual choice overrides both.
 func proxyOptions(target, remote, override string) (env, args []string, err error) {

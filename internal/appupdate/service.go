@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/Hocchi01/gitdiff/internal/gitreader"
 	"github.com/Hocchi01/gitdiff/internal/version"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/updater"
@@ -108,8 +109,15 @@ func (s *Service) setProxy(raw string) error {
 		return errors.New("更新服务尚未准备好")
 	}
 	if raw == "" {
-		s.transport.Proxy = http.ProxyFromEnvironment
-		return nil
+		system, err := gitreader.SystemProxyForURL("https://api.github.com")
+		if err != nil {
+			return err
+		}
+		raw = system
+		if raw == "" {
+			s.transport.Proxy = http.ProxyFromEnvironment
+			return nil
+		}
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
