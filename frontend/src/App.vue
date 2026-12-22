@@ -14,6 +14,7 @@ import {
 	ArrowUp,
 	BookOpen,
 	ChevronDown,
+	CircleQuestionMark,
 	Columns2,
 	FileCode2,
 	FileText,
@@ -34,6 +35,7 @@ import {
 } from '@lucide/vue'
 import { Events } from '@wailsio/runtime'
 import { Picker } from '../bindings/github.com/Hocchi01/gitdiff'
+import { Service as Updater } from '../bindings/github.com/Hocchi01/gitdiff/internal/appupdate'
 import {
 	Reader,
 	type Change,
@@ -41,6 +43,7 @@ import {
 	type Content,
 	type Entry,
 	type PushInfo,
+	type TabStatus,
 } from '../bindings/github.com/Hocchi01/gitdiff/internal/gitreader'
 import './style.css'
 import GlobalSettings from './GlobalSettings.vue'
@@ -51,6 +54,61 @@ const diff = ref<InstanceType<typeof DiffView>>()
 const storageKey = 'gitdiff.repos.v1'
 const repos = ref<string[]>(JSON.parse(localStorage.getItem(storageKey) ?? '[]'))
 const dir = ref(repos.value[0] ?? '')
+const version = ref('')
+const tabStatus = reactive(new Map<string, TabStatus | null>())
+const queued = new Set<string>()
+const running = new Map<string, symbol>()
+
+const projectTabs = computed(() => repos.value.map(repo => {
+	const status = tabStatus.get(repo)
+	const dirty = status?.Dirty
+	const ahead = status?.Ahead
+	const unknown = status === null || !!status?.Reason
+	let description = status === null ? '无法读取仓库状态' : '正在读取状态…'
+	if (status) {
+		const worktree = dirty ? '有未提交的改动' : '没有未提交的改动'
+		const push = status.Reason || (ahead ? '有未推送的提交' : '没有未推送的提交')
+		description = worktree + ' · ' + push
+	}
+	return { repo, dirty, ahead, unknown, title: repo + '\n' + description }
+}))
+
+function queueStatus(repo: string) {
+	if (repo === dir.value || !repos.value.includes(repo)) return
+	queued.add(repo)
+	runQueue()
+}
+
+function runQueue() {
+	for (const repo of queued) {
+		if (running.size >= 3) return
+		if (running.has(repo)) continue
+		queued.delete(repo)
+		const token = Symbol()
+		running.set(repo, token)
+		const current = () => running.get(repo) === token && !queued.has(repo) && repo !== dir.value
+		Reader.RepoStatus(repo).then(status => {
+			if (current()) tabStatus.set(repo, status)
+		}).catch(() => {
+			if (current()) tabStatus.set(repo, null)
+		}).finally(() => {
+			running.delete(repo)
+			runQueue()
+		})
+	}
+}
+
+function invalidateStatus(repo: string) {
+	queued.delete(repo)
+	// Keep the slot occupied until the previous request finishes.
+	if (running.has(repo)) running.set(repo, Symbol())
+}
+
+function refreshAll() {
+	window.clearTimeout(refreshTimer)
+	void refresh()
+	repos.value.forEach(queueStatus)
+}
 const saved = new Map<string, { hash: string; path: string }>()
 const historyCache = new Map<string, { commits: Commit[]; more: boolean }>()
 const branch = ref('')
@@ -91,7 +149,7 @@ async function push() {
 		if (repo === dir.value) {
 			pushInfo.value = undefined
 			void refresh()
-		}
+		} else queueStatus(repo)
 	}
 }
 const commits = ref<Commit[]>([])
@@ -267,7 +325,7 @@ let refreshPending = false
 function scheduleRefresh() {
 	if (!dir.value || busy.picker) return
 	window.clearTimeout(refreshTimer)
-	refreshTimer = window.setTimeout(() => void refresh(), 300)
+	refreshTimer = window.setTimeout(refreshAll, 300)
 }
 function onVisible() {
 	// Native restore/focus can precede the WebView's visibility update.
@@ -292,11 +350,10 @@ async function refresh(append = false) {
 			historyCache.set(repo, { commits: commits.value, more: more.value })
 			return
 		}
-		window.clearTimeout(refreshTimer)
 		refreshTree()
 		const [page, pending, status] = await Promise.all([
 			Reader.History(repo, 0),
-			Reader.WorktreeChanges(repo),
+			Reader.WorktreeStatus(repo),
 			Reader.PushStatus(repo).catch(e => readable(e)),
 		])
 		if (id !== logID) return
@@ -309,7 +366,7 @@ async function refresh(append = false) {
 		more.value = cached && overlap >= 0 ? cached.more : page.More
 		historyCache.set(repo, { commits: commits.value, more: more.value })
 		branch.value = page.Branch
-		worktreeFiles.value = pending ?? []
+		worktreeFiles.value = pending.Changes ?? []
 		pushInfo.value = undefined
 		if (typeof status === 'string') pushError.value = status
 		else if (status.Branch !== page.Branch || status.Head !== (incoming[0]?.Hash ?? '')) {
@@ -318,6 +375,11 @@ async function refresh(append = false) {
 			pushError.value = ''
 			pushInfo.value = status
 		}
+		tabStatus.set(repo, {
+			Dirty: pending.Dirty,
+			Ahead: pushInfo.value?.Ahead ?? 0,
+			Reason: pushError.value || (pushInfo.value?.AheadKnown ? '' : pushInfo.value?.Reason ?? ''),
+		})
 
 		// A new HEAD does not invalidate the historical diff being read.
 		if (viewMode.value === 'commit' && selected.value) return
@@ -335,7 +397,10 @@ async function refresh(append = false) {
 		}
 	} catch (e) {
 		if (id === logID) {
-			if (!append) pushError.value = readable(e)
+			if (!append) {
+				pushError.value = readable(e)
+				tabStatus.set(repo, null)
+			}
 			notify(readable(e))
 		}
 	} finally {
@@ -461,6 +526,8 @@ async function open() {
 function close(path: string) {
 	const index = repos.value.indexOf(path)
 	repos.value.splice(index, 1)
+	invalidateStatus(path)
+	tabStatus.delete(path)
 	saved.delete(path)
 	historyCache.delete(path)
 	if (dir.value === path) dir.value = repos.value[index] ?? repos.value[index - 1] ?? ''
@@ -475,14 +542,15 @@ function saveTabs() {
 
 watch(
 	dir,
-	async () => {
+	async (repo, previous) => {
+		invalidateStatus(repo)
+		if (previous && busy.log) queueStatus(previous)
 		pickerError.value = ''
 		panelState()
 		viewMode.value = listMode.value = 'worktree'
 		++logID
 		++filesID
 		++diffID
-		window.clearTimeout(refreshTimer)
 		refreshPending = busy.log = busy.files = busy.diff = false
 		selected.value = file.value = content.value = undefined
 		branch.value = error.value = pushError.value = ''
@@ -512,6 +580,8 @@ function keydown(e: KeyboardEvent) {
 }
 const stopEvents: Array<() => void> = []
 onMounted(() => {
+	repos.value.forEach(queueStatus)
+	void Updater.Version().then(value => { version.value = value }).catch(() => {})
 	window.addEventListener('keydown', keydown)
 	window.addEventListener('focus', scheduleRefresh)
 	document.addEventListener('visibilitychange', onVisible)
@@ -560,15 +630,21 @@ onUnmounted(() => {
 		<nav ref="tabs">
 			<div
 				class="tab"
-				v-for="repo in repos"
+				v-for="{ repo, title, dirty, ahead, unknown } in projectTabs"
 				:key="repo"
 				:class="{ active: repo === dir }"
 			>
 				<button
-					:title="repo"
+					:title="title"
+					:aria-label="title"
 					@click="dir = repo"
 				>
 					<FolderGit2 :size="15" /><span>{{ basename(repo) }}</span>
+					<span v-if="dirty || ahead || unknown" class="tab-status" aria-hidden="true">
+						<i v-if="dirty" class="dirty"></i>
+						<ArrowUp v-if="ahead" class="ahead" :size="14" />
+						<CircleQuestionMark v-else-if="unknown" class="unknown" :size="14" />
+					</span>
 				</button>
 				<button
 					class="icon"
@@ -702,7 +778,7 @@ onUnmounted(() => {
 					<button class="panel-toggle" :aria-expanded="panelState().tree" @click="togglePanel('tree')">
 						<ChevronRight :size="14" :class="{ rotated: panelState().tree }" /><FolderGit2 :size="15" />项目目录
 					</button>
-					<span class="spacer"></span><button class="icon" title="刷新项目目录" @click="refresh()"><RefreshCw :size="14" /></button>
+					<span class="spacer"></span><button class="icon" title="刷新项目目录" @click="refreshAll"><RefreshCw :size="14" /></button>
 				</div>
 				<div v-if="panelState().tree" class="scroll tree-list">
 					<div v-if="treeBusy[''] && !treeCache['']" class="empty-list">正在读取目录…</div>
@@ -733,7 +809,7 @@ onUnmounted(() => {
 						<ArrowUp v-else :size="14" />
 						{{ isPushing ? '推送中' : '推送 ' + (pushError || pushInfo?.Reason ? '–' : pushInfo?.Ahead ?? '…') }}
 					</button>
-					<button class="icon" title="刷新仓库" @click="refresh()"><RefreshCw :size="14" /></button>
+					<button class="icon" title="刷新仓库" @click="refreshAll"><RefreshCw :size="14" /></button>
 				</div>
 				<div v-if="panelState().history" class="scroll" ref="logList">
 					<button v-for="c in commits" :key="c.Hash" class="commit" :class="{ active: selected?.Hash === c.Hash }"
@@ -884,6 +960,6 @@ onUnmounted(() => {
 			><GitCommitHorizontal :size="15" /><code>{{ selected.Hash.slice(0, 7) }}</code
 			><span>{{ selected.Subject }}</span></template
 		>
-		<template v-else>GitDiff · 0.1.0</template>
+		<template v-else>GitDiff{{ version ? ' · ' + version : '' }}</template>
 	</footer>
 </template>

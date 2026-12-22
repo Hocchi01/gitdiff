@@ -16,11 +16,12 @@ type PushInfo struct {
 	Target        string
 	DestinationID string
 	Ahead         int
+	AheadKnown    bool
 	Reason        string
 }
 
-// PushStatus uses only local refs. Never send the potentially credentialed URL to the UI.
-func (*Reader) PushStatus(dir string) (PushInfo, error) {
+// upstreamStatus compares local refs without looking up a push destination.
+func upstreamStatus(dir string) (PushInfo, error) {
 	var info PushInfo
 	ref, err := git(dir, "symbolic-ref", "--quiet", "HEAD")
 	if err != nil {
@@ -41,6 +42,7 @@ func (*Reader) PushStatus(dir string) (PushInfo, error) {
 	}
 	fields := strings.Split(strings.TrimSuffix(string(data), "\n"), "\x00")
 	if len(fields) != 4 || fields[0] != name {
+		info.AheadKnown = true
 		info.Reason = "当前分支还没有提交"
 		return info, nil
 	}
@@ -55,7 +57,14 @@ func (*Reader) PushStatus(dir string) (PushInfo, error) {
 		return info, nil
 	}
 	info.Ahead, err = strconv.Atoi(strings.TrimSpace(string(count)))
-	if err != nil {
+	info.AheadKnown = err == nil
+	return info, err
+}
+
+// PushStatus uses only local refs. Never send the potentially credentialed URL to the UI.
+func (*Reader) PushStatus(dir string) (PushInfo, error) {
+	info, err := upstreamStatus(dir)
+	if err != nil || info.Reason != "" {
 		return info, err
 	}
 	urls, err := git(dir, "remote", "get-url", "--push", "--all", "--", info.Remote)

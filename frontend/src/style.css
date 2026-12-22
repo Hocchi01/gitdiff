@@ -104,6 +104,25 @@ nav {
 .tab button:first-child {
 	height: 100%;
 }
+.tab-status {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	flex: none;
+}
+.tab-status .dirty {
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: #ffab54;
+}
+.tab-status .ahead {
+	color: #6edf93;
+	stroke-width: 2.5;
+}
+.tab-status .unknown {
+	color: var(--muted);
+}
 .icon {
 	width: 28px;
 	height: 28px;
