@@ -25,7 +25,7 @@ import {
 	History,
 	ChevronRight,
 	ListTree,
-	LockKeyhole,
+	LoaderCircle,
 	PanelLeft,
 	Plus,
 	RefreshCw,
@@ -33,6 +33,7 @@ import {
 	Settings,
 	X,
 } from '@lucide/vue'
+import { Events } from '@wailsio/runtime'
 import { Picker } from '../bindings/github.com/Hocchi01/gitdiff'
 import {
 	Reader,
@@ -40,6 +41,7 @@ import {
 	type Commit,
 	type Content,
 	type Entry,
+	type PushInfo,
 } from '../bindings/github.com/Hocchi01/gitdiff/internal/gitreader'
 import './style.css'
 
@@ -52,6 +54,46 @@ const dir = ref(repos.value[0] ?? '')
 const saved = new Map<string, { hash: string; path: string }>()
 const historyCache = new Map<string, { commits: Commit[]; more: boolean }>()
 const branch = ref('')
+const pushInfo = ref<PushInfo>()
+const pushError = ref('')
+const pushing = reactive(new Set<string>())
+const isPushing = computed(() => pushing.has(dir.value))
+const canPush = computed(() => !isPushing.value && !pushError.value && !pushInfo.value?.Reason && (pushInfo.value?.Ahead ?? 0) > 0)
+const pushTitle = computed(() => {
+	const info = pushInfo.value
+	if (isPushing.value) return '正在推送…'
+	if (pushError.value) return pushError.value
+	if (!info) return '正在读取上游状态…'
+	if (info.Reason) return info.Reason
+	const target = info.Remote + '/' + info.Target.replace(/^refs\/heads\//, '')
+	return info.Ahead ? `将 ${info.Ahead} 个提交推送到 ${target}` : `没有待推送到 ${target} 的提交`
+})
+const message = ref<{ text: string; success: boolean }>()
+let messageTimer: number | undefined
+function notify(text: string, success = false) {
+	window.clearTimeout(messageTimer)
+	message.value = { text, success }
+	if (success) messageTimer = window.setTimeout(() => { message.value = undefined }, 3500)
+}
+async function push() {
+	const repo = dir.value
+	const info = pushInfo.value
+	if (!repo || !info || !canPush.value) return
+	pushing.add(repo)
+	message.value = undefined
+	try {
+		await Reader.Push(repo, info)
+		notify(`${basename(repo)} · ${info.Branch} 推送成功`, true)
+	} catch (e) {
+		notify(`${basename(repo)} · ${info.Branch} 推送失败：${readable(e)}`)
+	} finally {
+		pushing.delete(repo)
+		if (repo === dir.value) {
+			pushInfo.value = undefined
+			void refresh()
+		}
+	}
+}
 const commits = ref<Commit[]>([])
 const files = ref<Change[]>([])
 const selected = ref<Commit>()
@@ -160,33 +202,25 @@ const treeStatus = computed(() => {
 	}
 	return result
 })
-async function loadTree(path: string) {
-	if (treeBusy[path] || treeCache[path]) return
+async function loadTree(path: string, force = false) {
+	if (treeBusy[path] || (!force && treeCache[path])) return
 	const requestID = treeRequestID
 	const repo = dir.value
 	treeBusy[path] = true
 	try {
 		const entries = await Reader.Tree(repo, path)
 		if (requestID === treeRequestID) treeCache[path] = entries ?? []
-	} catch (e) { if (requestID === treeRequestID) error.value = readable(e) }
+	} catch (e) {
+		if (requestID === treeRequestID && (!force || !path)) notify(readable(e))
+	}
 	finally { if (requestID === treeRequestID) treeBusy[path] = false }
 }
-async function refreshTree() {
-	const requestID = ++treeRequestID
-	const historyID = logID
-	for (const path of Object.keys(treeCache)) delete treeCache[path]
-	for (const path of Object.keys(treeBusy)) delete treeBusy[path]
-	void loadTree('')
-	for (const path of [...panelState().expanded].sort((a, b) => a.split('/').length - b.split('/').length)) void loadTree(path)
-	try {
-		const changes = await Reader.WorktreeChanges(dir.value)
-		if (requestID !== treeRequestID || historyID !== logID) return
-		worktreeFiles.value = changes ?? []
-		if (viewMode.value === 'tree' && file.value) selectTreeFile(file.value.Path)
-		else if (viewMode.value === 'worktree') selectWorktree(worktreeFiles.value.find(f => f.Path === file.value?.Path))
-	} catch (e) {
-		if (requestID === treeRequestID && historyID === logID) error.value = readable(e)
+function refreshTree() {
+	const expanded = new Set(['', ...panelState().expanded])
+	for (const path of Object.keys(treeCache)) {
+		if (!expanded.has(path)) delete treeCache[path]
 	}
+	for (const path of expanded) void loadTree(path, true)
 }
 async function toggleTree(entry: Entry) {
 	const expanded = panelState().expanded
@@ -227,78 +261,115 @@ const notice = computed(() => {
 let logID = 0,
 	filesID = 0,
 	diffID = 0
-async function history(append = false) {
-	if (append && busy.log) return
-	const id = ++logID
-	const previousMode = viewMode.value
-	const previousHash = selected.value?.Hash
-	const previousPath = file.value?.Path
-	if (!append) {
-		++filesID
-		++diffID
-		busy.files = busy.diff = false
-		selected.value = file.value = content.value = undefined
-		branch.value = error.value = ''
-		files.value = []
-		commits.value = []
-		more.value = false
+let refreshTimer: number | undefined
+let refreshPending = false
+function scheduleRefresh() {
+	if (!dir.value || busy.picker) return
+	window.clearTimeout(refreshTimer)
+	refreshTimer = window.setTimeout(() => void refresh(), 300)
+}
+function onVisible() {
+	// Native restore/focus can precede the WebView's visibility update.
+	if (!document.hidden) scheduleRefresh()
+}
+
+async function refresh(append = false) {
+	const repo = dir.value
+	if (!repo) return
+	if (busy.log) {
+		if (!append) refreshPending = true
+		return
 	}
-	busy.log = !!dir.value
-	if (!dir.value) return
+	const id = ++logID
+	busy.log = true
 	try {
-		const [page, pending] = await Promise.all([
-			Reader.History(dir.value, commits.value.length),
-			append ? Promise.resolve(worktreeFiles.value) : Reader.WorktreeChanges(dir.value),
-		])
-		if (id !== logID) return
-		if (!append) worktreeFiles.value = pending ?? []
-		branch.value = page.Branch
-		const cached = historyCache.get(dir.value)
-		if (!append && cached && cached.commits[0]?.Hash === page.Commits?.[0]?.Hash) {
-			commits.value = cached.commits
-			more.value = cached.more
-		} else {
+		if (append) {
+			const page = await Reader.History(repo, commits.value.length)
+			if (id !== logID) return
 			commits.value.push(...(page.Commits ?? []))
 			more.value = page.More
+			historyCache.set(repo, { commits: commits.value, more: more.value })
+			return
 		}
-		historyCache.set(dir.value, { commits: commits.value, more: more.value })
-		if (!append) {
-			const last = saved.get(dir.value)
-			if (previousMode === 'tree' && previousPath) {
-				selectTreeFile(previousPath)
-			} else if (worktreeFiles.value.length && (previousMode === 'worktree' || !previousHash)) {
-				selectWorktree(worktreeFiles.value[0])
-			} else if (commits.value.length) {
-				void selectCommit(commits.value.find((c) => c.Hash === (previousHash ?? last?.hash)) ?? commits.value[0], last?.path)
-			} else if (worktreeFiles.value.length) selectWorktree(worktreeFiles.value[0])
+		window.clearTimeout(refreshTimer)
+		refreshTree()
+		const [page, pending, status] = await Promise.all([
+			Reader.History(repo, 0),
+			Reader.WorktreeChanges(repo),
+			Reader.PushStatus(repo).catch(e => readable(e)),
+		])
+		if (id !== logID) return
+		const incoming = page.Commits ?? []
+		const cached = historyCache.get(repo)
+		const overlap = cached?.commits.length ? incoming.findIndex(c => c.Hash === cached.commits[0].Hash) : -1
+		commits.value = cached && overlap >= 0
+			? (overlap === 0 ? cached.commits : [...incoming.slice(0, overlap), ...cached.commits])
+			: incoming
+		more.value = cached && overlap >= 0 ? cached.more : page.More
+		historyCache.set(repo, { commits: commits.value, more: more.value })
+		branch.value = page.Branch
+		worktreeFiles.value = pending ?? []
+		pushInfo.value = undefined
+		if (typeof status === 'string') pushError.value = status
+		else if (status.Branch !== page.Branch || status.Head !== (incoming[0]?.Hash ?? '')) {
+			pushError.value = '分支已变化，请刷新后重试'
+		} else {
+			pushError.value = ''
+			pushInfo.value = status
+		}
+
+		// A new HEAD does not invalidate the historical diff being read.
+		if (viewMode.value === 'commit' && selected.value) return
+		if (file.value) {
+			const path = file.value.Path
+			const updated = worktreeFiles.value.find(f => f.Path === path)
+			if (!updated) viewMode.value = 'tree'
+			void loadContent(updated ?? treeFile(path))
+		} else if (worktreeFiles.value.length) selectWorktree()
+		else if (commits.value.length) {
+			const last = saved.get(repo)
+			void selectCommit(commits.value.find(c => c.Hash === last?.hash) ?? commits.value[0], last?.path)
 			await nextTick()
-			logList.value?.querySelector('.active')?.scrollIntoView({ block: 'nearest' })
-		}
-		if (!append) {
-			void loadTree('')
-			for (const path of [...panelState().expanded].sort((a, b) => a.split('/').length - b.split('/').length)) void loadTree(path)
+			if (id === logID) logList.value?.querySelector('.active')?.scrollIntoView({ block: 'nearest' })
 		}
 	} catch (e) {
-		if (id === logID) error.value = readable(e)
+		if (id === logID) {
+			if (!append) pushError.value = readable(e)
+			notify(readable(e))
+		}
 	} finally {
-		if (id === logID) busy.log = false
+		if (id === logID) {
+			busy.log = false
+			if (refreshPending) {
+				refreshPending = false
+				void refresh()
+			}
+		}
 	}
 }
 
-async function loadContent() {
+async function loadContent(refreshFile?: Change) {
 	const id = ++diffID
-	const change = file.value
-	busy.diff = !!change
-	content.value = undefined
+	const change = refreshFile ?? file.value
+	busy.diff = !!change && !refreshFile
+	if (!refreshFile) content.value = undefined
 	error.value = ''
 	if (!change) return
 	try {
 		let result: Content
-		if (!showDiff.value) result = await Reader.ReadFile(dir.value, change.Path)
+		if (!change.Status || displayMode.value === 'full') result = await Reader.ReadFile(dir.value, change.Path)
 		else if (viewMode.value === 'commit') result = await Reader.Compare(dir.value, change)
 		else result = await Reader.CompareWorktree(dir.value, change)
-		if (id === diffID) content.value = result
-	} catch (e) { if (id === diffID) error.value = readable(e) }
+		if (id === diffID) {
+			if (refreshFile) file.value = refreshFile
+			content.value = result
+		}
+	} catch (e) {
+		if (id === diffID) {
+			if (refreshFile && content.value) notify(readable(e))
+			else error.value = readable(e)
+		}
+	}
 	finally { if (id === diffID) busy.diff = false }
 }
 
@@ -324,10 +395,14 @@ function showCommitChanges() {
 	else { viewMode.value = 'commit'; file.value = content.value = undefined }
 }
 
+function treeFile(path: string) {
+	return worktreeFiles.value.find(f => f.Path === path && f.Status !== 'D') ??
+		{ Path: path, OldPath: '', Status: '', Before: '', After: '', OldMode: '', Mode: '' }
+}
+
 function selectTreeFile(path: string) {
 	viewMode.value = 'tree'
-	file.value = worktreeFiles.value.find(f => f.Path === path && f.Status !== 'D') ??
-		{ Path: path, OldPath: '', Status: '', Before: '', After: '', OldMode: '', Mode: '' }
+	file.value = treeFile(path)
 	void loadContent()
 }
 
@@ -373,7 +448,7 @@ async function open() {
 		const path = await Picker.Choose()
 		if (!path) return
 		if (!repos.value.includes(path)) repos.value.push(path)
-		if (dir.value === path) void history()
+		if (dir.value === path) void refresh()
 		dir.value = path
 	} catch (e) {
 		pickerError.value = readable(e)
@@ -403,13 +478,24 @@ watch(
 		pickerError.value = ''
 		panelState()
 		viewMode.value = listMode.value = 'worktree'
+		++logID
+		++filesID
+		++diffID
+		window.clearTimeout(refreshTimer)
+		refreshPending = busy.log = busy.files = busy.diff = false
+		selected.value = file.value = content.value = undefined
+		branch.value = error.value = pushError.value = ''
+		pushInfo.value = undefined
+		files.value = []
+		commits.value = []
+		more.value = false
 		worktreeFiles.value = []
 		treeRequestID++
 		for (const path of Object.keys(treeCache)) delete treeCache[path]
 		for (const path of Object.keys(treeBusy)) delete treeBusy[path]
 		saveTabs()
 		savePanelState()
-		void history()
+		void refresh()
 		await nextTick()
 		tabs.value?.querySelector('.active')?.scrollIntoView({ inline: 'nearest' })
 	},
@@ -422,7 +508,18 @@ function keydown(e: KeyboardEvent) {
 		void open()
 	}
 }
-onMounted(() => window.addEventListener('keydown', keydown))
+const stopEvents: Array<() => void> = []
+onMounted(() => {
+	window.addEventListener('keydown', keydown)
+	window.addEventListener('focus', scheduleRefresh)
+	document.addEventListener('visibilitychange', onVisible)
+	const { Common, Mac } = Events.Types
+	for (const name of [Common.WindowFocus, Common.WindowRestore, Common.WindowShow,
+		Common.WindowUnMinimise]) {
+		stopEvents.push(Events.On(name, scheduleRefresh))
+	}
+	stopEvents.push(Events.On(Mac.WindowDidChangeOcclusionState, onVisible))
+})
 onMounted(async () => {
 	try {
 		const installed = await Picker.Fonts()
@@ -439,7 +536,14 @@ onMounted(async () => {
 		pickerError.value = readable(e)
 	}
 })
-onUnmounted(() => window.removeEventListener('keydown', keydown))
+onUnmounted(() => {
+	window.removeEventListener('keydown', keydown)
+	window.removeEventListener('focus', scheduleRefresh)
+	document.removeEventListener('visibilitychange', onVisible)
+	stopEvents.forEach(stop => stop())
+	window.clearTimeout(refreshTimer)
+	window.clearTimeout(messageTimer)
+})
 </script>
 
 <template>
@@ -482,8 +586,11 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
 			<Plus :size="18" />
 		</button>
 		<div class="spacer"></div>
-		<span class="safe"><LockKeyhole :size="13" />只读</span>
 	</header>
+	<div v-if="message" class="notification" :class="{ success: message.success }" :role="message.success ? 'status' : 'alert'">
+		<span>{{ message.text }}</span>
+		<button class="icon" title="关闭提示" @click="message = undefined"><X :size="15" /></button>
+	</div>
 	<div
 		v-if="pickerError"
 		role="alert"
@@ -592,7 +699,7 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
 					<button class="panel-toggle" :aria-expanded="panelState().tree" @click="togglePanel('tree')">
 						<ChevronRight :size="14" :class="{ rotated: panelState().tree }" /><FolderGit2 :size="15" />项目目录
 					</button>
-					<span class="spacer"></span><button class="icon" title="刷新项目目录" @click="refreshTree"><RefreshCw :size="14" /></button>
+					<span class="spacer"></span><button class="icon" title="刷新项目目录" @click="refresh()"><RefreshCw :size="14" /></button>
 				</div>
 				<div v-if="panelState().tree" class="scroll tree-list">
 					<div v-if="treeBusy[''] && !treeCache['']" class="empty-list">正在读取目录…</div>
@@ -617,8 +724,13 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
 						<ChevronRight :size="14" :class="{ rotated: panelState().history }" /><History :size="15" />提交历史
 					</button>
 					<span class="spacer"></span>
-					<span class="branch" :title="branch"><GitBranch :size="13" />{{ branch }}</span>
-					<button class="icon" title="刷新仓库" @click="history()"><RefreshCw :size="14" /></button>
+					<span class="branch" :title="branch"><GitBranch :size="13" /><span>{{ branch }}</span></span>
+					<button class="push" :disabled="!canPush" :title="pushTitle" :aria-busy="isPushing" @click="push">
+						<LoaderCircle v-if="isPushing" class="spin" :size="14" />
+						<ArrowUp v-else :size="14" />
+						{{ isPushing ? '推送中' : '推送 ' + (pushError || pushInfo?.Reason ? '–' : pushInfo?.Ahead ?? '…') }}
+					</button>
+					<button class="icon" title="刷新仓库" @click="refresh()"><RefreshCw :size="14" /></button>
 				</div>
 				<div v-if="panelState().history" class="scroll" ref="logList">
 					<button v-for="c in commits" :key="c.Hash" class="commit" :class="{ active: selected?.Hash === c.Hash }"
@@ -626,7 +738,7 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
 						<GitCommitHorizontal :size="16" /><span>{{ c.Subject || '（无提交信息）' }}</span>
 						<small><code>{{ c.Hash.slice(0, 7) }}</code><span>{{ c.Author }}</span>{{ date(c.Date) }}</small>
 					</button>
-					<button class="more" v-if="more" :disabled="busy.log" @click="history(true)"><ChevronDown :size="14" />{{ busy.log ? '正在加载' : '更早的提交' }}</button>
+					<button class="more" v-if="more" :disabled="busy.log" @click="refresh(true)"><ChevronDown :size="14" />更早的提交</button>
 				</div>
 			</section>
 			<section class="sidebar-panel changes-panel" :class="{ collapsed: !panelState().files }">

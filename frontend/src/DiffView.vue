@@ -97,7 +97,11 @@ onMounted(() => {
 	})
 	render()
 })
-watch(() => [props.path, props.original, props.modified], render)
+watch(() => [props.path, props.original, props.modified], ([path], [previous]) => {
+	const state = path === previous ? view.saveViewState() : null
+	render()
+	if (state) view.restoreViewState(state)
+})
 watch(
 	() => [props.split, props.fold],
 	() =>

@@ -49,7 +49,11 @@ onMounted(() => {
 	})
 	render()
 })
-watch(() => [props.path, props.value], render)
+watch(() => [props.path, props.value], ([path], [previous]) => {
+	const state = path === previous ? view.saveViewState() : null
+	render()
+	if (state) view.restoreViewState(state)
+})
 watch(() => [props.fontFamily, props.fontSize, props.wordWrap], () => view.updateOptions({
 	fontFamily: props.fontFamily, fontSize: props.fontSize, wordWrap: props.wordWrap ? 'on' : 'off',
 }))

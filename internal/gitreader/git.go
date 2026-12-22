@@ -61,18 +61,23 @@ const maxBlob = 2 << 20
 var objectID = regexp.MustCompile("^(?:[a-f0-9]{40}|[a-f0-9]{64})$")
 
 func git(dir string, args ...string) ([]byte, error) {
+	return runGit(dir, 20*time.Second, args...)
+}
+
+func runGit(dir string, timeout time.Duration, args ...string) ([]byte, error) {
 	if !filepath.IsAbs(dir) {
 		return nil, errors.New("请选择本地仓库目录")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-pager", "-c", "color.ui=false", "-c", "log.showSignature=false"}, args...)...)
 	cmd.Dir = dir
+	cmd.WaitDelay = 2 * time.Second
 	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1")
 	configure(cmd)
 	data, err := cmd.Output()
 	if ctx.Err() != nil {
-		return nil, errors.New("Git 查询超时，请重试")
+		return nil, fmt.Errorf("Git 操作超时，请刷新后检查状态：%w", ctx.Err())
 	}
 	if errors.Is(err, exec.ErrNotFound) {
 		return nil, errors.New("未找到 Git，请安装 Git 并加入 PATH")
