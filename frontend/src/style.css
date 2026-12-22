@@ -587,6 +587,51 @@ section > .bar {
 	user-select: text;
 	-webkit-user-select: text;
 }
+.image-view {
+	flex: 1;
+	min-height: 0;
+	min-width: 0;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	background-color: #14171d;
+	background-image: linear-gradient(45deg, #ffffff09 25%, transparent 25%), linear-gradient(-45deg, #ffffff09 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #ffffff09 75%), linear-gradient(-45deg, transparent 75%, #ffffff09 75%);
+	background-size: 24px 24px;
+	background-position: 0 0, 0 12px, 12px -12px, -12px 0;
+	overflow: auto;
+}
+.image-view-diff {
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.image-view figure {
+	margin: 0;
+	min-width: 0;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 12px;
+	padding: 20px;
+	box-sizing: border-box;
+}
+.image-view figure + figure {
+	border-left: 1px solid var(--line);
+}
+.image-view figcaption {
+	color: var(--muted);
+	font-size: 12px;
+}
+.image-view img {
+	max-width: 100%;
+	max-height: calc(100vh - 165px);
+	object-fit: contain;
+	user-select: text;
+	-webkit-user-drag: none;
+}
+.image-empty {
+	color: var(--muted);
+	font-size: 12px;
+}
 footer {
 	padding: 0 15px;
 	height: 26px;

@@ -51,6 +51,7 @@ import GlobalSettings from './GlobalSettings.vue'
 
 const DiffView = defineAsyncComponent(() => import('./DiffView.vue'))
 const FileView = defineAsyncComponent(() => import('./FileView.vue'))
+const ImageView = defineAsyncComponent(() => import('./ImageView.vue'))
 const diff = ref<InstanceType<typeof DiffView>>()
 const storageKey = 'gitdiff.repos.v1'
 const repos = ref<string[]>(JSON.parse(localStorage.getItem(storageKey) ?? '[]'))
@@ -359,7 +360,7 @@ const notice = computed(() => {
 	if (error.value) return error.value
 	if ((busy.log && !commits.value.length) || (busy.files && viewMode.value === 'commit') || busy.diff) return '正在读取…'
 	if (!file.value) return selected.value ? '此次提交没有文件变更' : '选择目录文件或变更记录查看内容'
-	if (content.value?.Notice) return content.value.Notice
+	if (content.value?.Notice && !content.value.ImageData && !content.value.OriginalImage && !content.value.ModifiedImage) return content.value.Notice
 	return undefined
 })
 
@@ -993,6 +994,12 @@ onUnmounted(() => {
 			>
 				<BookOpen :size="26" />{{ notice }}
 			</div>
+			<ImageView
+				v-if="content && file && (content.ImageData || content.OriginalImage || content.ModifiedImage)"
+				:original="content.OriginalImage"
+				:modified="content.ModifiedImage || content.ImageData"
+				:has-change="showDiff"
+			/>
 			<FileView
 				v-else-if="content && file && !showDiff"
 				:path="file.Path"

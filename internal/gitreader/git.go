@@ -4,8 +4,13 @@ package gitreader
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +20,10 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	_ "golang.org/x/image/bmp"
+	_ "golang.org/x/image/tiff"
+	_ "golang.org/x/image/webp"
 )
 
 type Reader struct{}
@@ -43,9 +52,12 @@ type Change struct {
 }
 
 type Content struct {
-	Original string
-	Modified string
-	Notice   string
+	Original      string
+	Modified      string
+	Notice        string
+	ImageData     string
+	OriginalImage string
+	ModifiedImage string
 }
 
 type Entry struct {
@@ -205,10 +217,26 @@ func (*Reader) ReadFile(dir, rel string) (Content, error) {
 	if len(data) > maxBlob {
 		return Content{}, fmt.Errorf("文件超过 %d MiB，已跳过预览", maxBlob>>20)
 	}
-	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
-		return Content{Notice: "二进制或非 UTF-8 文件，已跳过预览"}, nil
+	return preview(data)
+}
+
+// preview displays raster images directly and retains the existing safe text path.
+func preview(data []byte) (Content, error) {
+	if bytes.IndexByte(data, 0) < 0 && utf8.Valid(data) {
+		return Content{Modified: string(data)}, nil
 	}
-	return Content{Modified: string(data)}, nil
+	config, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || config.Width <= 0 || config.Height <= 0 || int64(config.Width)*int64(config.Height) > 40_000_000 {
+		return Content{Notice: "图片格式无效或尺寸过大，已跳过预览"}, nil
+	}
+	mediaType := map[string]string{
+		"png": "image/png", "jpeg": "image/jpeg", "gif": "image/gif",
+		"webp": "image/webp", "bmp": "image/bmp", "tiff": "image/tiff",
+	}[format]
+	if mediaType == "" {
+		return Content{Notice: "不支持此图片格式的预览"}, nil
+	}
+	return Content{ImageData: "data:" + mediaType + ";base64," + base64.StdEncoding.EncodeToString(data)}, nil
 }
 
 // WorktreeChanges compares HEAD with the final on-disk state, including staged
@@ -357,48 +385,67 @@ func parseChanges(data []byte) ([]Change, error) {
 	return changes, nil
 }
 
-func blob(dir, id string) (string, error) {
+func previewBlob(data []byte) (Content, error) {
+	content, err := preview(data)
+	if err != nil {
+		return Content{}, err
+	}
+	if content.Notice != "" {
+		return Content{}, errors.New(content.Notice)
+	}
+	return content, nil
+}
+
+func blobBytes(dir, id string) ([]byte, error) {
 	if !objectID.MatchString(id) {
-		return "", errors.New("无效的文件对象 ID")
+		return nil, errors.New("无效的文件对象 ID")
 	}
 	if strings.Trim(id, "0") == "" {
-		return "", nil
+		return nil, nil
 	}
 	size, err := git(dir, "cat-file", "-s", id)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	n, err := strconv.ParseInt(strings.TrimSpace(string(size)), 10, 64)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if n > maxBlob {
-		return "", fmt.Errorf("文件超过 %d MiB，已跳过预览", maxBlob>>20)
+		return nil, fmt.Errorf("文件超过 %d MiB，已跳过预览", maxBlob>>20)
 	}
 	data, err := git(dir, "cat-file", "blob", id)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
-		return "", errors.New("二进制或非 UTF-8 文件，已跳过预览")
+	if len(data) > maxBlob {
+		return nil, fmt.Errorf("文件超过 %d MiB，已跳过预览", maxBlob>>20)
 	}
-	return string(data), nil
+	return data, nil
 }
 
 func (*Reader) Compare(dir string, file Change) (Content, error) {
 	if file.Mode == "160000" || file.OldMode == "160000" {
 		return Content{Notice: "子模块提交发生变更"}, nil
 	}
-	before, err := blob(dir, file.Before)
+	before, err := blobBytes(dir, file.Before)
 	if err != nil {
 		return Content{}, err
 	}
-	after, err := blob(dir, file.After)
+	after, err := blobBytes(dir, file.After)
 	if err != nil {
 		return Content{}, err
 	}
-	result := Content{Original: before, Modified: after}
-	if before == after {
+	old, err := previewBlob(before)
+	if err != nil {
+		return Content{}, err
+	}
+	current, err := previewBlob(after)
+	if err != nil {
+		return Content{}, err
+	}
+	result := Content{Original: old.Modified, Modified: current.Modified, OriginalImage: old.ImageData, ModifiedImage: current.ImageData}
+	if bytes.Equal(before, after) {
 		result.Notice = "文件内容没有差异"
 	}
 	return result, nil
@@ -409,14 +456,22 @@ func (*Reader) CompareWorktree(dir string, file Change) (Content, error) {
 		return Content{Notice: "子模块提交发生变更"}, nil
 	}
 	before := ""
+	beforeImage := ""
 	if file.Before != "" {
-		var err error
-		before, err = blob(dir, file.Before)
+		data, err := blobBytes(dir, file.Before)
 		if err != nil {
 			return Content{}, err
 		}
+		old, err := preview(data)
+		if err != nil {
+			return Content{}, err
+		}
+		if old.Notice != "" {
+			return old, nil
+		}
+		before = old.Modified
+		beforeImage = old.ImageData
 	}
-	after := ""
 	if file.Status != "D" {
 		current, err := (&Reader{}).ReadFile(dir, file.Path)
 		if err != nil {
@@ -425,11 +480,11 @@ func (*Reader) CompareWorktree(dir string, file Change) (Content, error) {
 		if current.Notice != "" {
 			return current, nil
 		}
-		after = current.Modified
+		result := Content{Original: before, Modified: current.Modified, OriginalImage: beforeImage, ModifiedImage: current.ImageData}
+		if before == current.Modified && beforeImage == current.ImageData {
+			result.Notice = "文件内容没有差异"
+		}
+		return result, nil
 	}
-	result := Content{Original: before, Modified: after}
-	if before == after {
-		result.Notice = "文件内容没有差异"
-	}
-	return result, nil
+	return Content{Original: before, OriginalImage: beforeImage}, nil
 }
