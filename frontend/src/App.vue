@@ -57,12 +57,14 @@ const storageKey = 'gitdiff.repos.v1'
 const repos = ref<string[]>(JSON.parse(localStorage.getItem(storageKey) ?? '[]'))
 const dir = ref(repos.value[0] ?? '')
 const version = ref('')
-const tabStatus = reactive(new Map<string, TabStatus | null>())
+const tabStatus = reactive(new Map<string, TabStatus | 'folder' | null>())
+const isRepo = computed(() => tabStatus.has(dir.value) && tabStatus.get(dir.value) !== 'folder')
 const queued = new Set<string>()
 const running = new Map<string, symbol>()
 
 const projectTabs = computed(() => repos.value.map(repo => {
 	const status = tabStatus.get(repo)
+	if (status === 'folder') return { repo, title: repo, isFolder: true }
 	const dirty = status?.Dirty
 	const ahead = status?.Ahead
 	const unknown = status === null || !!status?.Reason
@@ -81,6 +83,11 @@ function queueStatus(repo: string) {
 	runQueue()
 }
 
+async function readTabStatus(repo: string) {
+	if (!await Reader.IsRepository(repo)) return 'folder' as const
+	return Reader.RepoStatus(repo)
+}
+
 function runQueue() {
 	for (const repo of queued) {
 		if (running.size >= 3) return
@@ -89,7 +96,7 @@ function runQueue() {
 		const token = Symbol()
 		running.set(repo, token)
 		const current = () => running.get(repo) === token && !queued.has(repo) && repo !== dir.value
-		Reader.RepoStatus(repo).then(status => {
+		readTabStatus(repo).then(status => {
 			if (current()) tabStatus.set(repo, status)
 		}).catch(() => {
 			if (current()) tabStatus.set(repo, null)
@@ -359,6 +366,7 @@ const statusLabel: Record<string, string> = {
 const notice = computed(() => {
 	if (error.value) return error.value
 	if ((busy.log && !commits.value.length) || (busy.files && viewMode.value === 'commit') || busy.diff) return '正在读取…'
+	if (!file.value && !isRepo.value) return '选择文件查看内容'
 	if (!file.value) return selected.value ? '此次提交没有文件变更' : '选择目录文件或变更记录查看内容'
 	if (content.value?.Notice && !content.value.ImageData && !content.value.OriginalImage && !content.value.ModifiedImage) return content.value.Notice
 	return undefined
@@ -380,6 +388,21 @@ function onVisible() {
 	if (!document.hidden) scheduleRefresh()
 }
 
+function clearSelection() {
+	++filesID
+	++diffID
+	busy.files = busy.diff = false
+	viewMode.value = listMode.value = 'worktree'
+	selected.value = file.value = content.value = undefined
+	branch.value = error.value = pushError.value = pullError.value = ''
+	pushInfo.value = undefined
+	pullInfo.value = undefined
+	files.value = []
+	commits.value = []
+	more.value = false
+	worktreeFiles.value = []
+}
+
 async function refresh(append = false) {
 	const repo = dir.value
 	if (!repo) return
@@ -390,6 +413,23 @@ async function refresh(append = false) {
 	const id = ++logID
 	busy.log = true
 	try {
+		if (!append) refreshTree()
+		const repository = await Reader.IsRepository(repo)
+		if (id !== logID) return
+		if (!repository) {
+			const path = viewMode.value === 'tree' ? file.value?.Path : undefined
+			if (isRepo.value) {
+				clearSelection()
+				historyCache.delete(repo)
+				saved.delete(repo)
+			}
+			tabStatus.set(repo, 'folder')
+			if (path) {
+				viewMode.value = 'tree'
+				void loadContent(treeFile(path))
+			}
+			return
+		}
 		if (append) {
 			const page = await Reader.History(repo, commits.value.length)
 			if (id !== logID) return
@@ -398,7 +438,6 @@ async function refresh(append = false) {
 			historyCache.set(repo, { commits: commits.value, more: more.value })
 			return
 		}
-		refreshTree()
 		const [page, pending, status, incomingStatus] = await Promise.all([
 			Reader.History(repo, 0),
 			Reader.WorktreeStatus(repo),
@@ -604,20 +643,9 @@ watch(
 		if (previous && busy.log) queueStatus(previous)
 		pickerError.value = ''
 		panelState()
-		viewMode.value = listMode.value = 'worktree'
 		++logID
-		++filesID
-		++diffID
-		refreshPending = busy.log = busy.files = busy.diff = false
-		selected.value = file.value = content.value = undefined
-		branch.value = error.value = pushError.value = ''
-		pushInfo.value = undefined
-		pullInfo.value = undefined
-		pullError.value = ''
-		files.value = []
-		commits.value = []
-		more.value = false
-		worktreeFiles.value = []
+		refreshPending = busy.log = false
+		clearSelection()
 		treeRequestID++
 		for (const path of Object.keys(treeCache)) delete treeCache[path]
 		for (const path of Object.keys(treeBusy)) delete treeBusy[path]
@@ -689,7 +717,7 @@ onUnmounted(() => {
 		<nav ref="tabs">
 			<div
 				class="tab"
-				v-for="{ repo, title, dirty, ahead, unknown } in projectTabs"
+				v-for="{ repo, title, isFolder, dirty, ahead, unknown } in projectTabs"
 				:key="repo"
 				:class="{ active: repo === dir }"
 			>
@@ -698,7 +726,7 @@ onUnmounted(() => {
 					:aria-label="title"
 					@click="dir = repo"
 				>
-					<FolderGit2 :size="15" /><span>{{ basename(repo) }}</span>
+					<component :is="isFolder ? FolderOpen : FolderGit2" :size="15" /><span>{{ basename(repo) }}</span>
 					<span v-if="dirty || ahead || unknown" class="tab-status" aria-hidden="true">
 						<i v-if="dirty" class="dirty"></i>
 						<ArrowUp v-if="ahead" class="ahead" :size="14" />
@@ -717,7 +745,7 @@ onUnmounted(() => {
 		<button
 			v-if="dir"
 			class="icon add"
-			:title="'打开仓库  ' + shortcut"
+			:title="'打开目录  ' + shortcut"
 			@click="open"
 		>
 			<Plus :size="18" />
@@ -820,14 +848,14 @@ onUnmounted(() => {
 				/>
 			</svg>
 		</div>
-		<h1>打开 Git 仓库</h1>
-		<p>在同一个窗口切换本地项目，查看提交历史与代码差异。</p>
+		<h1>打开本地目录</h1>
+		<p>浏览目录文件，或打开 Git 仓库查看提交历史与代码差异。</p>
 		<button
 			class="primary"
 			@click="open"
 			:disabled="busy.picker"
 		>
-			<FolderOpen :size="18" />选择仓库目录 <kbd>{{ shortcut }}</kbd>
+			<FolderOpen :size="18" />选择目录 <kbd>{{ shortcut }}</kbd>
 		</button>
 	</main>
 	<main v-else>
@@ -835,12 +863,13 @@ onUnmounted(() => {
 			<section class="sidebar-panel" :class="{ collapsed: !panelState().tree }">
 				<div class="panel-title">
 					<button class="panel-toggle" :aria-expanded="panelState().tree" @click="togglePanel('tree')">
-						<ChevronRight :size="14" :class="{ rotated: panelState().tree }" /><FolderGit2 :size="15" />项目目录
+						<ChevronRight :size="14" :class="{ rotated: panelState().tree }" /><component :is="isRepo ? FolderGit2 : FolderOpen" :size="15" />项目目录
 					</button>
 					<span class="spacer"></span><button class="icon" title="刷新项目目录" @click="refreshAll"><RefreshCw :size="14" /></button>
 				</div>
 				<div v-if="panelState().tree" class="scroll tree-list">
 					<div v-if="treeBusy[''] && !treeCache['']" class="empty-list">正在读取目录…</div>
+					<div v-else-if="treeCache['']?.length === 0" class="empty-list">目录为空</div>
 					<button v-for="row in visibleTree" :key="row.entry.Path" class="tree-row"
 						:class="[
 							{ active: viewMode === 'tree' && file?.Path === row.entry.Path },
@@ -856,7 +885,7 @@ onUnmounted(() => {
 					</button>
 				</div>
 			</section>
-			<section class="sidebar-panel history-panel" :class="{ collapsed: !panelState().history }">
+			<section v-if="isRepo" class="sidebar-panel history-panel" :class="{ collapsed: !panelState().history }">
 				<div class="panel-title">
 					<button class="panel-toggle" :aria-expanded="panelState().history" @click="togglePanel('history')">
 						<ChevronRight :size="14" :class="{ rotated: panelState().history }" /><History :size="15" />提交历史
@@ -884,7 +913,7 @@ onUnmounted(() => {
 					<button class="more" v-if="more" :disabled="busy.log" @click="refresh(true)"><ChevronDown :size="14" />更早的提交</button>
 				</div>
 			</section>
-			<section class="sidebar-panel changes-panel" :class="{ collapsed: !panelState().files }">
+			<section v-if="isRepo" class="sidebar-panel changes-panel" :class="{ collapsed: !panelState().files }">
 				<div class="panel-title">
 					<button class="panel-toggle" :aria-expanded="panelState().files" @click="togglePanel('files')">
 						<ChevronRight :size="14" :class="{ rotated: panelState().files }" /><ListTree :size="15" />变更文件
@@ -927,7 +956,7 @@ onUnmounted(() => {
 				/><span
 					class="path"
 					:title="file?.Path"
-					>{{ file?.Path || '代码差异' }}</span
+					>{{ file?.Path || (isRepo ? '代码差异' : '文件预览') }}</span
 				>
 				<div class="spacer"></div>
 				<template v-if="showDiff">
@@ -1023,9 +1052,9 @@ onUnmounted(() => {
 		</section>
 	</main>
 	<footer>
-		<FolderGit2 :size="14" /><span>{{ dir || '本地仓库' }}</span>
+		<component :is="isRepo ? FolderGit2 : FolderOpen" :size="14" /><span>{{ dir || '本地目录' }}</span>
 		<div class="spacer"></div>
-		<span v-if="file && !showDiff">工作区 · 磁盘文件</span>
+		<span v-if="file && !showDiff">{{ isRepo ? '工作区 · 磁盘文件' : '磁盘文件' }}</span>
 		<template v-else-if="selected && viewMode === 'commit'"
 			><GitCommitHorizontal :size="15" /><code>{{ selected.Hash.slice(0, 7) }}</code
 			><span>{{ selected.Subject }}</span></template

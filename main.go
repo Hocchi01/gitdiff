@@ -16,7 +16,7 @@ var assets embed.FS
 type Picker struct{}
 
 func (*Picker) Choose() (string, error) {
-	path, err := application.Get().Dialog.OpenFile().SetTitle("选择 Git 仓库").
+	path, err := application.Get().Dialog.OpenFile().SetTitle("选择目录").
 		CanChooseFiles(false).CanChooseDirectories(true).PromptForSingleSelection()
 	if err != nil || path == "" {
 		return "", err

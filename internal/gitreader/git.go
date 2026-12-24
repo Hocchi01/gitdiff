@@ -82,7 +82,8 @@ func runGit(dir string, timeout time.Duration, env []string, args ...string) ([]
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-pager", "-c", "color.ui=false", "-c", "log.showSignature=false"}, args...)...)
+	// Pin every operation to this directory, even if .git disappears between refreshes.
+	cmd := exec.CommandContext(ctx, "git", append([]string{"--git-dir=.git", "--work-tree=.", "--no-pager", "-c", "color.ui=false", "-c", "log.showSignature=false"}, args...)...)
 	cmd.Dir = dir
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1")
@@ -102,15 +103,42 @@ func runGit(dir string, timeout time.Duration, env []string, args ...string) ([]
 	return data, err
 }
 
+// Root resolves the selected folder without searching its ancestors for Git.
 func Root(dir string) (string, error) {
-	out, err := git(dir, "rev-parse", "--show-toplevel")
+	if !filepath.IsAbs(dir) {
+		return "", errors.New("请选择本地目录")
+	}
+	root, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return "", err
 	}
-	return filepath.FromSlash(strings.TrimSuffix(string(out), "\n")), nil
+	info, err := os.Stat(root)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", errors.New("目标不是目录")
+	}
+	return root, nil
 }
 
-// Tree returns one directory level. Paths are relative to the repository root.
+func (*Reader) IsRepository(dir string) (bool, error) {
+	root, err := Root(dir)
+	if err != nil {
+		return false, err
+	}
+	// Linked worktrees and submodules use a .git file.
+	info, err := os.Stat(filepath.Join(root, ".git"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return info.IsDir() || info.Mode().IsRegular(), nil
+}
+
+// Tree returns one directory level relative to the selected folder.
 func (*Reader) Tree(dir, rel string) ([]Entry, error) {
 	root, err := Root(dir)
 	if err != nil {
@@ -130,7 +158,7 @@ func (*Reader) Tree(dir, rel string) ([]Entry, error) {
 	}
 	relReal, err := filepath.Rel(root, realPath)
 	if err != nil || relReal == ".." || strings.HasPrefix(relReal, ".."+string(filepath.Separator)) {
-		return nil, errors.New("目录位于仓库目录之外")
+		return nil, errors.New("目录位于所选目录之外")
 	}
 	info, err := os.Stat(realPath)
 	if err != nil {
@@ -164,7 +192,7 @@ func (*Reader) Tree(dir, rel string) ([]Entry, error) {
 	return entries, nil
 }
 
-// ReadFile returns the current on-disk contents of a repository file.
+// ReadFile returns the current on-disk contents of a file in the selected folder.
 func (*Reader) ReadFile(dir, rel string) (Content, error) {
 	root, err := Root(dir)
 	if err != nil {
@@ -177,7 +205,7 @@ func (*Reader) ReadFile(dir, rel string) (Content, error) {
 	path := filepath.Join(root, clean)
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return Content{Notice: "工作区中找不到此文件，可能已删除或重命名"}, nil
+		return Content{Notice: "找不到此文件，可能已删除或重命名"}, nil
 	}
 	if err != nil {
 		return Content{}, err
@@ -198,7 +226,7 @@ func (*Reader) ReadFile(dir, rel string) (Content, error) {
 	}
 	relReal, err := filepath.Rel(root, real)
 	if err != nil || relReal == ".." || strings.HasPrefix(relReal, ".."+string(filepath.Separator)) {
-		return Content{}, errors.New("文件位于仓库目录之外")
+		return Content{}, errors.New("文件位于所选目录之外")
 	}
 	info, err = os.Stat(real)
 	if err != nil {

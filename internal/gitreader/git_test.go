@@ -180,6 +180,75 @@ func TestWorktreeAndTree(t *testing.T) {
 	}
 }
 
+func TestPlainFolder(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "notes.txt", "local")
+	t.Setenv("PATH", t.TempDir())
+	r := Reader{}
+	if ok, err := r.IsRepository(dir); err != nil || ok {
+		t.Fatal(ok, err)
+	}
+	if entries, err := r.Tree(dir, ""); err != nil || len(entries) != 1 || entries[0].Path != "notes.txt" {
+		t.Fatal(entries, err)
+	}
+	if content, err := r.ReadFile(dir, "notes.txt"); err != nil || content.Modified != "local" {
+		t.Fatal(content, err)
+	}
+}
+
+func TestFolderInsideRepository(t *testing.T) {
+	parent, run := repo(t)
+	write(t, parent, "file.txt", "parent")
+	run("add", ".")
+	run("commit", "-m", "parent")
+	dir, err := os.MkdirTemp(parent, "child")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "file.txt", "child")
+	r := Reader{}
+	if ok, err := r.IsRepository(dir); err != nil || ok {
+		t.Fatal(ok, err)
+	}
+	if entries, err := r.Tree(dir, ""); err != nil || len(entries) != 1 || entries[0].Path != "file.txt" {
+		t.Fatal(entries, err)
+	}
+	if content, err := r.ReadFile(dir, "file.txt"); err != nil || content.Modified != "child" {
+		t.Fatal(content, err)
+	}
+	if _, err := r.History(dir, 0); err == nil {
+		t.Fatal("read parent history")
+	}
+	if _, err := r.WorktreeStatus(dir); err == nil {
+		t.Fatal("read parent changes")
+	}
+	if _, err := r.RepoStatus(dir); err == nil {
+		t.Fatal("read parent tab status")
+	}
+	if _, err := r.PushStatus(dir); err == nil {
+		t.Fatal("read parent push status")
+	}
+	if _, err := r.PullStatus(dir); err == nil {
+		t.Fatal("read parent pull status")
+	}
+}
+
+func TestLinkedWorktree(t *testing.T) {
+	parent, run := repo(t)
+	run("commit", "--allow-empty", "-m", "base")
+	dir := filepath.Join(t.TempDir(), "linked")
+	run("worktree", "add", "-b", "topic", dir)
+	r := Reader{}
+	for _, path := range []string{parent, dir} {
+		if ok, err := r.IsRepository(path); err != nil || !ok {
+			t.Fatal(path, ok, err)
+		}
+	}
+	if page, err := r.History(dir, 0); err != nil || page.Branch != "topic" || len(page.Commits) != 1 {
+		t.Fatal(page, err)
+	}
+}
+
 func TestUnbornWorktree(t *testing.T) {
 	dir, run := repo(t)
 	r := Reader{}
