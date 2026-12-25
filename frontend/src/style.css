@@ -376,17 +376,19 @@ aside {
 	color: var(--muted);
 }
 .branch {
-	flex: 0 1 auto;
-	min-width: 0;
-	gap: 4px;
+	padding: 6px 12px;
+	border-bottom: 1px solid var(--line);
+	background: #151a22;
+	gap: 6px;
 	font-size: 12px;
-	font-weight: 400;
-	overflow: hidden;
-	white-space: nowrap;
 }
 .branch span {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	overflow-wrap: anywhere;
+	line-height: 16px;
 	overflow: hidden;
-	text-overflow: ellipsis;
 }
 .branch svg,
 .push .lucide {
@@ -397,10 +399,13 @@ aside {
 	flex: none;
 	white-space: nowrap;
 }
+.history-panel .panel-title {
+	gap: 4px;
+}
 .push {
 	height: 24px;
 	gap: 3px;
-	padding: 0 6px;
+	padding: 0 4px;
 	border-radius: 4px;
 	color: var(--accent);
 	background: #203938;

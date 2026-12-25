@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
-import { Settings, X, Globe, Type, Download, RefreshCw, ArrowUp, ArrowDown, Plus, Trash2 } from '@lucide/vue'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { Settings, X, Globe, Type, Download, RefreshCw, ArrowUp, ArrowDown, Plus, Trash2, Tag } from '@lucide/vue'
+import { nextTagColor, tagColors, type ProjectTag } from './projectTags'
 import { Service as Updater, type Info } from '../bindings/github.com/Hocchi01/gitdiff/internal/appupdate'
 
 type Preferences = {
+	tags: ProjectTag[]
 	fontFamilies: string[]
 	fontSize: number
 	wordWrap: boolean
@@ -14,6 +16,10 @@ const settings = defineModel<Preferences>({ required: true })
 const props = defineProps<{ fonts: Array<{ label: string; value: string }> }>()
 const drawerOpen = ref(false)
 const draft = ref({ ...settings.value })
+const tagName = ref('')
+const editingTag = ref<ProjectTag>()
+const tagInput = ref<HTMLInputElement>()
+const duplicateTag = computed(() => draft.value.tags.some(tag => tag.name === tagName.value.trim()))
 const invalid = ref(false)
 const update = ref<Info>()
 const updateBusy = ref(false)
@@ -26,12 +32,36 @@ const updateActionLabel = computed(() => {
 })
 
 function openDrawer() {
-	draft.value = { ...settings.value, fontFamilies: [...settings.value.fontFamilies] }
+	draft.value = { ...settings.value, fontFamilies: [...settings.value.fontFamilies], tags: settings.value.tags.map(tag => ({ ...tag })) }
+	editingTag.value = undefined
+	tagName.value = ''
 	invalid.value = false
 	update.value = undefined
 	updateError.value = ''
 	updateReady.value = false
 	drawerOpen.value = true
+}
+
+async function openTags() {
+	openDrawer()
+	await nextTick()
+	tagInput.value?.focus()
+}
+defineExpose({ openTags })
+
+function addTag() {
+	const name = tagName.value.trim()
+	if (!name || duplicateTag.value) return
+	draft.value.tags.push({ name, paths: [], color: nextTagColor(draft.value.tags) })
+	editingTag.value = undefined
+	tagName.value = ''
+	tagInput.value?.focus()
+}
+
+function tagKeydown(event: KeyboardEvent) {
+	if (event.isComposing) return
+	event.preventDefault()
+	addTag()
 }
 
 function addFont() {
@@ -65,13 +95,18 @@ function validProxy(address: string) {
 }
 
 function save() {
+	if (duplicateTag.value) {
+		tagInput.value?.focus()
+		return
+	}
+	if (tagName.value.trim()) addTag()
 	const value = draft.value
 	const proxyAddress = value.useSystemProxy ? settings.value.proxyAddress : value.proxyAddress.trim()
 	if (!value.useSystemProxy && !validProxy(proxyAddress)) {
 		invalid.value = true
 		return
 	}
-	settings.value = { ...value, fontFamilies: [...value.fontFamilies], proxyAddress }
+	settings.value = { ...value, fontFamilies: [...value.fontFamilies], tags: [...value.tags], proxyAddress }
 	closeDrawer()
 }
 
@@ -121,6 +156,33 @@ onUnmounted(() => window.removeEventListener('keydown', keydown))
 				<button class="icon" type="button" title="关闭" @click="closeDrawer"><X :size="17" /></button>
 			</div>
 			<div class="drawer-content">
+			<div class="group">
+				<h3><Tag :size="15" />标签设置</h3>
+				<div class="tag-add">
+					<input ref="tagInput" v-model="tagName" type="text" placeholder="标签名称" aria-label="标签名称"
+						autocomplete="off" :aria-invalid="duplicateTag" @keydown.enter="tagKeydown" />
+					<button type="button" class="font-add" :disabled="!tagName.trim() || duplicateTag" @click="addTag">
+						<Plus :size="14" />添加标签
+					</button>
+				</div>
+				<div v-if="duplicateTag" class="error" aria-live="polite">标签名称已存在</div>
+				<div v-if="draft.tags.length" class="tag-list">
+					<div v-for="(tag, index) in draft.tags" :key="tag.name" class="tag-item"
+						:style="{ color: tag.color, backgroundColor: tag.color + '18' }">
+						<button type="button" class="tag-color" :title="'更改颜色 ' + tag.name" :aria-expanded="editingTag === tag"
+							@click="editingTag = editingTag === tag ? undefined : tag">
+							<i></i><span>{{ tag.name }}</span>
+						</button>
+						<button type="button" class="icon" :title="'删除标签 ' + tag.name" @click="editingTag = undefined; draft.tags.splice(index, 1)">
+							<X :size="13" />
+						</button>
+					</div>
+				</div>
+				<div v-if="editingTag" class="palette" role="group" :aria-label="editingTag.name + ' 的颜色'">
+					<button v-for="color in tagColors" :key="color" type="button" :title="color" :style="{ backgroundColor: color }"
+						:aria-pressed="editingTag.color === color" @click="editingTag.color = color" />
+				</div>
+			</div>
 			<div class="group">
 				<h3><Type :size="15" />代码显示</h3>
 				<div class="font-settings">
@@ -223,6 +285,18 @@ h3 { justify-content: flex-start; font-size: 13px; color: var(--accent); }
 .drawer-content { flex: 1; min-height: 0; overflow: auto; }
 .group, .actions { padding: 16px 20px; border-top: 1px solid var(--line); }
 .group { display: grid; gap: 12px; }
+.tag-add, .tag-list, .tag-item { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.tag-add input { flex: 1; }
+.tag-list { flex-wrap: wrap; }
+.tag-item { padding: 0 4px 0 0; border-radius: 4px; max-width: 100%; box-sizing: border-box; }
+.tag-color { min-width: 0; padding: 5px 0 5px 8px; gap: 6px; }
+.tag-color i { width: 9px; height: 9px; flex: none; border-radius: 50%; background: currentColor; }
+.tag-color[aria-expanded=true] span { text-decoration: underline; text-underline-offset: 3px; }
+.palette { display: flex; flex-wrap: wrap; gap: 10px; padding: 3px; }
+.palette button { width: 21px; height: 21px; border-radius: 50%; }
+.palette button:hover, .palette button:focus-visible, .palette button[aria-pressed=true] { outline: 2px solid white; outline-offset: 2px; }
+.tag-item span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tag-item .icon { width: 19px; height: 19px; }
 .font-settings { display: grid; gap: 8px; }
 .font-heading, .font-row { display: flex; align-items: center; gap: 6px; }
 .font-heading { justify-content: space-between; font-size: 13px; }

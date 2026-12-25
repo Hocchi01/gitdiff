@@ -14,7 +14,6 @@ import {
 	ArrowUp,
 	BookOpen,
 	ChevronDown,
-	CircleQuestionMark,
 	Columns2,
 	FileCode2,
 	FileText,
@@ -48,6 +47,8 @@ import {
 } from '../bindings/github.com/Hocchi01/gitdiff/internal/gitreader'
 import './style.css'
 import GlobalSettings from './GlobalSettings.vue'
+import ProjectTabs from './ProjectTabs.vue'
+import { readTags } from './projectTags'
 
 const DiffView = defineAsyncComponent(() => import('./DiffView.vue'))
 const FileView = defineAsyncComponent(() => import('./FileView.vue'))
@@ -61,21 +62,6 @@ const tabStatus = reactive(new Map<string, TabStatus | 'folder' | null>())
 const isRepo = computed(() => tabStatus.has(dir.value) && tabStatus.get(dir.value) !== 'folder')
 const queued = new Set<string>()
 const running = new Map<string, symbol>()
-
-const projectTabs = computed(() => repos.value.map(repo => {
-	const status = tabStatus.get(repo)
-	if (status === 'folder') return { repo, title: repo, isFolder: true }
-	const dirty = status?.Dirty
-	const ahead = status?.Ahead
-	const unknown = status === null || !!status?.Reason
-	let description = status === null ? '无法读取仓库状态' : '正在读取状态…'
-	if (status) {
-		const worktree = dirty ? '有未提交的改动' : '没有未提交的改动'
-		const push = status.Reason || (ahead ? '有未推送的提交' : '没有未推送的提交')
-		description = worktree + ' · ' + push
-	}
-	return { repo, dirty, ahead, unknown, title: repo + '\n' + description }
-}))
 
 function queueStatus(repo: string) {
 	if (repo === dir.value || !repos.value.includes(repo)) return
@@ -243,6 +229,7 @@ function readSettings() {
 	try {
 		const value = JSON.parse(localStorage.getItem(settingsKey) ?? '{}')
 		return {
+			tags: readTags(value.tags),
 			fontFamilies: Array.isArray(value.fontFamilies)
 				? value.fontFamilies
 						.filter((font: unknown): font is string =>
@@ -260,7 +247,7 @@ function readSettings() {
 			proxyAddress: typeof value.proxyAddress === 'string' ? value.proxyAddress : '',
 		}
 	} catch {
-		return { fontFamilies: fallbackFontChoices.map(font => font.value), fontSize: 13, wordWrap: false, useSystemProxy: true, proxyAddress: '' }
+		return { tags: [], fontFamilies: fallbackFontChoices.map(font => font.value), fontSize: 13, wordWrap: false, useSystemProxy: true, proxyAddress: '' }
 	}
 }
 const settings = ref(readSettings())
@@ -272,7 +259,7 @@ const fontFamily = computed(() => {
 watch(settings, (value) => localStorage.setItem(settingsKey, JSON.stringify(value)), { deep: true })
 const logList = ref<HTMLElement>()
 const fileList = ref<HTMLElement>()
-const tabs = ref<HTMLElement>()
+const globalSettings = ref<InstanceType<typeof GlobalSettings>>()
 const shortcut = navigator.platform.includes('Mac') ? '⌘ O' : 'Ctrl O'
 const basename = (path: string) => path.split(/[\\/]/).pop() || path
 const folder = (path: string) => path.slice(0, -basename(path).length)
@@ -638,7 +625,7 @@ function saveTabs() {
 
 watch(
 	dir,
-	async (repo, previous) => {
+	(repo, previous) => {
 		invalidateStatus(repo)
 		if (previous && busy.log) queueStatus(previous)
 		pickerError.value = ''
@@ -652,8 +639,6 @@ watch(
 		saveTabs()
 		savePanelState()
 		void refresh()
-		await nextTick()
-		tabs.value?.querySelector('.active')?.scrollIntoView({ inline: 'nearest' })
 	},
 	{ immediate: true }
 )
@@ -714,34 +699,8 @@ onUnmounted(() => {
 				alt=""
 			/>GitDiff
 		</div>
-		<nav ref="tabs">
-			<div
-				class="tab"
-				v-for="{ repo, title, isFolder, dirty, ahead, unknown } in projectTabs"
-				:key="repo"
-				:class="{ active: repo === dir }"
-			>
-				<button
-					:title="title"
-					:aria-label="title"
-					@click="dir = repo"
-				>
-					<component :is="isFolder ? FolderOpen : FolderGit2" :size="15" /><span>{{ basename(repo) }}</span>
-					<span v-if="dirty || ahead || unknown" class="tab-status" aria-hidden="true">
-						<i v-if="dirty" class="dirty"></i>
-						<ArrowUp v-if="ahead" class="ahead" :size="14" />
-						<CircleQuestionMark v-else-if="unknown" class="unknown" :size="14" />
-					</span>
-				</button>
-				<button
-					class="icon"
-					:title="'关闭 ' + repo"
-					@click="close(repo)"
-				>
-					<X :size="14" />
-				</button>
-			</div>
-		</nav>
+		<ProjectTabs v-model="dir" v-model:tags="settings.tags" :repos="repos" :statuses="tabStatus"
+			@close="close" @manage-tags="globalSettings?.openTags()" />
 		<button
 			v-if="dir"
 			class="icon add"
@@ -751,7 +710,7 @@ onUnmounted(() => {
 			<Plus :size="18" />
 		</button>
 		<div class="spacer"></div>
-		<GlobalSettings v-model="settings" :fonts="fontChoices" />
+		<GlobalSettings ref="globalSettings" v-model="settings" :fonts="fontChoices" />
 	</header>
 	<div v-if="message" class="notification" :class="{ success: message.success }" :role="message.success ? 'status' : 'alert'">
 		<span>{{ message.text }}</span>
@@ -891,7 +850,6 @@ onUnmounted(() => {
 						<ChevronRight :size="14" :class="{ rotated: panelState().history }" /><History :size="15" />提交历史
 					</button>
 					<span class="spacer"></span>
-					<span class="branch" :title="branch"><GitBranch :size="13" /><span>{{ branch }}</span></span>
 					<button class="push" :disabled="!canPull" :title="pullTitle" :aria-busy="isPulling" @click="pull">
 						<LoaderCircle v-if="isPulling" class="spin" :size="14" />
 						<ArrowDown v-else :size="14" />
@@ -904,6 +862,7 @@ onUnmounted(() => {
 					</button>
 					<button class="icon" title="刷新仓库" @click="refreshAll"><RefreshCw :size="14" /></button>
 				</div>
+				<div v-if="branch" class="branch" :title="branch"><GitBranch :size="14" /><span>{{ branch }}</span></div>
 				<div v-if="panelState().history" class="scroll" ref="logList">
 					<button v-for="c in commits" :key="c.Hash" class="commit" :class="{ active: selected?.Hash === c.Hash }"
 						:title="c.Subject + '\n' + c.Hash + '\n' + c.Author + ' · ' + c.Date" @click="selectCommit(c)">
