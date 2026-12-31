@@ -28,6 +28,14 @@ func (*Picker) Fonts() []string {
 	return fontcatalog.Installed()
 }
 
+func (*Picker) OpenFile(dir, rel string) error {
+	path, err := gitreader.FileForOpen(dir, rel)
+	if err != nil {
+		return err
+	}
+	return application.Get().Browser.OpenFile(path)
+}
+
 func main() {
 	updateService := &appupdate.Service{}
 	app := application.New(application.Options{

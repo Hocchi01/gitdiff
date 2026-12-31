@@ -192,18 +192,52 @@ func (*Reader) Tree(dir, rel string) ([]Entry, error) {
 	return entries, nil
 }
 
-// ReadFile returns the current on-disk contents of a file in the selected folder.
-func (*Reader) ReadFile(dir, rel string) (Content, error) {
+func resolveFile(dir, rel string, followLink bool) (string, os.FileInfo, error) {
 	root, err := Root(dir)
 	if err != nil {
-		return Content{}, err
+		return "", nil, err
 	}
 	clean := filepath.Clean(filepath.FromSlash(rel))
-	if clean == "." || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-		return Content{}, errors.New("无效的文件路径")
+	if clean == "." || !filepath.IsLocal(clean) {
+		return "", nil, errors.New("无效的文件路径")
 	}
 	path := filepath.Join(root, clean)
-	info, err := os.Lstat(path)
+	if !followLink {
+		info, err := os.Lstat(path)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+			return path, info, err
+		}
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", nil, err
+	}
+	relReal, err := filepath.Rel(root, real)
+	if err != nil || !filepath.IsLocal(relReal) {
+		return "", nil, errors.New("文件位于所选目录之外")
+	}
+	info, err := os.Stat(real)
+	return real, info, err
+}
+
+// FileForOpen resolves a local file without applying preview size or format limits.
+func FileForOpen(dir, rel string) (string, error) {
+	path, info, err := resolveFile(dir, rel, true)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", errors.New("找不到本地文件，可能已删除或重命名")
+	}
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New("只能打开普通文件")
+	}
+	return path, nil
+}
+
+// ReadFile returns the current on-disk contents of a file in the selected folder.
+func (*Reader) ReadFile(dir, rel string) (Content, error) {
+	path, info, err := resolveFile(dir, rel, false)
 	if errors.Is(err, os.ErrNotExist) {
 		return Content{Notice: "找不到此文件，可能已删除或重命名"}, nil
 	}
@@ -220,25 +254,13 @@ func (*Reader) ReadFile(dir, rel string) (Content, error) {
 		}
 		return Content{Modified: target}, nil
 	}
-	real, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return Content{}, err
-	}
-	relReal, err := filepath.Rel(root, real)
-	if err != nil || relReal == ".." || strings.HasPrefix(relReal, ".."+string(filepath.Separator)) {
-		return Content{}, errors.New("文件位于所选目录之外")
-	}
-	info, err = os.Stat(real)
-	if err != nil {
-		return Content{}, err
-	}
 	if !info.Mode().IsRegular() {
 		return Content{Notice: "此文件类型不支持预览"}, nil
 	}
 	if info.Size() > maxBlob {
 		return Content{}, fmt.Errorf("文件超过 %d MiB，已跳过预览", maxBlob>>20)
 	}
-	data, err := os.ReadFile(real)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return Content{}, err
 	}

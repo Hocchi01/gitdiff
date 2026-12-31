@@ -180,6 +180,48 @@ func TestWorktreeAndTree(t *testing.T) {
 	}
 }
 
+func TestFileForOpen(t *testing.T) {
+	dir := t.TempDir()
+	name := "文件 #1.bin"
+	write(t, dir, name, strings.Repeat("\x00", maxBlob+1))
+	root, err := Root(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path, err := FileForOpen(dir, name); err != nil || path != filepath.Join(root, name) {
+		t.Fatalf("large local file: %q, %v", path, err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "folder"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"", "folder", "deleted.txt", "../outside.txt", filepath.Join(dir, name)} {
+		if path, err := FileForOpen(dir, rel); err == nil || path != "" {
+			t.Errorf("unexpected open target for %q: %q, %v", rel, path, err)
+		}
+	}
+}
+
+func TestFileForOpenSymlinks(t *testing.T) {
+	dir, outside := t.TempDir(), t.TempDir()
+	write(t, dir, "local.txt", "current")
+	write(t, outside, "other.txt", "outside")
+	if err := os.Symlink("local.txt", filepath.Join(dir, "link")); err != nil {
+		t.Skipf("cannot create symlinks: %v", err)
+	}
+	if path, err := FileForOpen(dir, "link"); err != nil || filepath.Base(path) != "local.txt" {
+		t.Fatalf("local link: %q, %v", path, err)
+	}
+	if content, err := (&Reader{}).ReadFile(dir, "link"); err != nil || content.Modified != "local.txt" {
+		t.Fatalf("link preview: %+v, %v", content, err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "external")); err != nil {
+		t.Fatal(err)
+	}
+	if path, err := FileForOpen(dir, "external/other.txt"); err == nil || path != "" {
+		t.Fatalf("external link: %q, %v", path, err)
+	}
+}
+
 func TestPlainFolder(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "notes.txt", "local")

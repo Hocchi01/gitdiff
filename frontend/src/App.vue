@@ -15,6 +15,7 @@ import {
 	BookOpen,
 	ChevronDown,
 	Columns2,
+	ExternalLink,
 	FileCode2,
 	FileText,
 	FoldVertical,
@@ -334,6 +335,41 @@ async function toggleTree(entry: Entry) {
 	savePanelState()
 }
 const readable = (e: unknown) => (e instanceof Error ? e.message : String(e))
+const fileMenu = ref<{ path: string; left: number; top: number }>()
+const filePopup = ref<HTMLElement>()
+function showFileMenu(event: MouseEvent, path: string) {
+	const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+	fileMenu.value = { path, left: event.clientX || rect.left, top: event.clientY || rect.bottom }
+}
+function dismissFileMenu() {
+	fileMenu.value = undefined
+}
+watch(fileMenu, (menu, _, onCleanup) => {
+	const popup = filePopup.value
+	if (!menu || !popup) return
+	menu.left = Math.max(8, Math.min(menu.left, window.innerWidth - popup.offsetWidth - 8))
+	menu.top = Math.max(8, Math.min(menu.top, window.innerHeight - popup.offsetHeight - 8))
+	popup.querySelector('button')?.focus({ preventScroll: true })
+	const outside = (event: Event) => {
+		if (!popup.contains(event.target as Node)) dismissFileMenu()
+	}
+	document.addEventListener('pointerdown', outside, true)
+	window.addEventListener('blur', dismissFileMenu)
+	window.addEventListener('resize', dismissFileMenu)
+	onCleanup(() => {
+		document.removeEventListener('pointerdown', outside, true)
+		window.removeEventListener('blur', dismissFileMenu)
+		window.removeEventListener('resize', dismissFileMenu)
+	})
+}, { flush: 'post' })
+async function openLocalFile(path: string) {
+	dismissFileMenu()
+	try {
+		await Picker.OpenFile(dir.value, path)
+	} catch (e) {
+		notify(`无法打开 ${path}：${readable(e)}`)
+	}
+}
 const date = (iso: string) =>
 	new Date(iso).toLocaleString('zh-CN', {
 		month: '2-digit',
@@ -626,6 +662,7 @@ function saveTabs() {
 watch(
 	dir,
 	(repo, previous) => {
+		dismissFileMenu()
 		invalidateStatus(repo)
 		if (previous && busy.log) queueStatus(previous)
 		pickerError.value = ''
@@ -818,7 +855,7 @@ onUnmounted(() => {
 		</button>
 	</main>
 	<main v-else>
-		<aside v-if="sidebar">
+		<aside v-if="sidebar" @scroll.capture="dismissFileMenu">
 			<section class="sidebar-panel" :class="{ collapsed: !panelState().tree }">
 				<div class="panel-title">
 					<button class="panel-toggle" :aria-expanded="panelState().tree" @click="togglePanel('tree')">
@@ -835,7 +872,9 @@ onUnmounted(() => {
 							treeStatus[row.entry.Path] ? 'tree-status-' + treeStatus[row.entry.Path].status : '',
 						]"
 						:style="{ paddingLeft: (9 + row.depth * 14) + 'px' }"
-						:title="row.entry.Path + (treeStatus[row.entry.Path] ? ' · ' + treeStatus[row.entry.Path].label : '')" @click="row.entry.IsDir ? toggleTree(row.entry) : selectTreeFile(row.entry.Path)">
+						:title="row.entry.Path + (treeStatus[row.entry.Path] ? ' · ' + treeStatus[row.entry.Path].label : '')"
+						@contextmenu.prevent="!row.entry.IsDir && showFileMenu($event, row.entry.Path)"
+						@click="row.entry.IsDir ? toggleTree(row.entry) : selectTreeFile(row.entry.Path)">
 						<ChevronRight v-if="row.entry.IsDir" :size="13" :class="{ rotated: panelState().expanded.includes(row.entry.Path) }" />
 						<span v-else class="tree-indent"></span>
 						<FolderOpen v-if="row.entry.IsDir" :size="15" />
@@ -884,6 +923,7 @@ onUnmounted(() => {
 				<div v-if="panelState().files" class="scroll" ref="fileList">
 					<template v-if="listMode === 'worktree'">
 						<button class="file" v-for="f in worktreeFiles" :key="f.Path" :class="{ active: viewMode === 'worktree' && file?.Path === f.Path }"
+							@contextmenu.prevent="showFileMenu($event, f.Path)"
 							:title="(f.OldPath ? f.OldPath + ' → ' : '') + f.Path" @click="selectWorktree(f)">
 							<b :class="f.Status" :title="statusLabel[f.Status] || (f.Status === '?' ? '未跟踪' : f.Status)">{{ f.Status }}</b>
 							<span>{{ basename(f.Path) }}</span><small>{{ folder(f.Path) }}</small>
@@ -891,6 +931,7 @@ onUnmounted(() => {
 					</template>
 					<template v-else>
 						<button class="file" v-for="f in files" :key="f.Path" :class="{ active: viewMode === 'commit' && file?.Path === f.Path }"
+							@contextmenu.prevent="showFileMenu($event, f.Path)"
 							:title="(f.OldPath ? f.OldPath + ' → ' : '') + f.Path" @click="selectFile(f)">
 							<b :class="f.Status" :title="statusLabel[f.Status]">{{ f.Status }}</b>
 							<span>{{ basename(f.Path) }}</span><small>{{ folder(f.Path) }}</small>
@@ -899,6 +940,13 @@ onUnmounted(() => {
 					<div v-if="!busy.files && !busy.log && !(listMode === 'worktree' ? worktreeFiles.length : files.length)" class="empty-list">没有文件变更</div>
 				</div>
 			</section>
+			<div v-if="fileMenu" ref="filePopup" class="file-menu" role="menu" :aria-label="fileMenu.path"
+				:style="{ left: fileMenu.left + 'px', top: fileMenu.top + 'px' }"
+				@contextmenu.prevent @keydown.esc="dismissFileMenu" @keydown.tab="dismissFileMenu">
+				<button role="menuitem" :title="fileMenu.path" @click="openLocalFile(fileMenu.path)">
+					<ExternalLink :size="15" />用默认应用打开本地文件
+				</button>
+			</div>
 		</aside>
 		<section>
 			<div class="bar">
